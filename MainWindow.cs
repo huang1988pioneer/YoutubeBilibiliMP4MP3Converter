@@ -3526,29 +3526,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    internal static async Task<(int ExitCode, string Output, string Error)> ReadParseOutputAsync(
-        ProcessStartInfo startInfo, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("無法啟動解析工具。");
-        using var registration = token.Register(() =>
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch (InvalidOperationException)
-            {
-                // The process already exited.
-            }
-        });
-        var output = process.StandardOutput.ReadToEndAsync(token);
-        var error = process.StandardError.ReadToEndAsync(token);
-        await Task.WhenAll(output, error, process.WaitForExitAsync(token)).ConfigureAwait(false);
-        token.ThrowIfCancellationRequested();
-        return (process.ExitCode, await output, await error);
-    }
-
     private async Task<ParsedVideoInfo?> DumpVideoInfoAsync(
         string ytDlpPath,
         string url,
@@ -3557,14 +3534,7 @@ public sealed partial class MainWindow : Window
         bool allowAutomaticForAnySite = false,
         bool recordCookieFailure = true)
     {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = ytDlpPath,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+        var startInfo = ToolProcess.Create(ytDlpPath);
         startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
         startInfo.Environment["PYTHONUTF8"] = "1";
         startInfo.ArgumentList.Add("--dump-single-json");
@@ -3586,7 +3556,7 @@ public sealed partial class MainWindow : Window
 
         startInfo.ArgumentList.Add(NormalizeMediaUrl(url));
 
-        var (exitCode, stdout, stderr) = await ReadParseOutputAsync(startInfo, token);
+        var (exitCode, stdout, stderr) = await ToolProcess.RunAsync(startInfo, token);
         token.ThrowIfCancellationRequested();
 
         if (exitCode != 0)
@@ -3637,6 +3607,7 @@ public sealed partial class MainWindow : Window
                 return await DumpVideoInfoAsync(ytDlpPath, url, token, allowAutomaticBrowserCookies: false);
             }
 
+            _offerYtDlpUpdate = DownloadFailureText.ShouldOfferYtDlpUpdate(stderr);
             _lastParseErrorDetail = ClassifyParseFailure(stderr, url, cookieSelection, _automaticBrowserCookiesUnavailable);
             return null;
         }
@@ -3732,6 +3703,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             AppendLog($"JSON \u89e3\u6790\u5931\u6557: {ex.Message}");
+            _offerYtDlpUpdate = true;
             _lastParseErrorDetail = "\u5df2\u6536\u5230\u5f71\u7247\u8cc7\u6599\uff0c\u4f46\u683c\u5f0f\u7121\u6cd5\u8b80\u53d6\u3002\u8acb\u66f4\u65b0 yt-dlp \u5f8c\u91cd\u8a66\u3002";
             return null;
         }
@@ -3772,8 +3744,7 @@ public sealed partial class MainWindow : Window
 
         if (YoutubeDownloadPolicy.IsYouTubeUrl(url) && YoutubeDownloadPolicy.LooksLikeHttpForbidden(error))
         {
-            return YoutubeDownloadPolicy.ForbiddenGiveUpHint(
-                RuntimeInformation.IsOSPlatform(OSPlatform.OSX));
+            return YoutubeDownloadPolicy.ForbiddenGiveUpHint(error);
         }
 
         if (VideoAccess.LooksLikeAccountRequired(error)
@@ -3786,7 +3757,7 @@ public sealed partial class MainWindow : Window
         if (error.Contains("403", StringComparison.OrdinalIgnoreCase))
         {
             return YoutubeDownloadPolicy.IsYouTubeUrl(url)
-                ? YoutubeDownloadPolicy.ForbiddenGiveUpHint(RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+                ? YoutubeDownloadPolicy.ForbiddenGiveUpHint(error)
                 : "網站回傳 403。請更新 yt-dlp，或匯入已登入的 cookies.txt 後再試。";
         }
 
@@ -3930,14 +3901,7 @@ public sealed partial class MainWindow : Window
 
     private async Task<string?> FindChannelSampleVideoUrlAsync(string ytDlpPath, string channelUrl, CancellationToken token)
     {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = ytDlpPath,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
+        var startInfo = ToolProcess.Create(ytDlpPath);
         startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
         startInfo.Environment["PYTHONUTF8"] = "1";
         startInfo.ArgumentList.Add("--flat-playlist");
@@ -3949,10 +3913,11 @@ public sealed partial class MainWindow : Window
         startInfo.ArgumentList.Add("%(webpage_url)s");
         startInfo.ArgumentList.Add(channelUrl);
 
-        var (exitCode, stdout, stderr) = await ReadParseOutputAsync(startInfo, token);
+        var (exitCode, stdout, stderr) = await ToolProcess.RunAsync(startInfo, token);
         token.ThrowIfCancellationRequested();
         if (exitCode != 0)
         {
+            _offerYtDlpUpdate = DownloadFailureText.ShouldOfferYtDlpUpdate(stderr);
             if (!string.IsNullOrWhiteSpace(stderr))
             {
                 AppendLog(stderr.Trim());
@@ -5272,10 +5237,8 @@ public sealed partial class MainWindow : Window
                 allowAutomaticForAnySite: true);
             if (fallback.ExitCode != 0 && _lastRunForbidden)
             {
-                AppendLog(YoutubeDownloadPolicy.ForbiddenGiveUpHint(
-                    RuntimeInformation.IsOSPlatform(OSPlatform.OSX)));
-                SetStatus(YoutubeDownloadPolicy.ForbiddenGiveUpHint(
-                    RuntimeInformation.IsOSPlatform(OSPlatform.OSX)));
+                AppendLog(YoutubeDownloadPolicy.ForbiddenGiveUpHint());
+                SetStatus(YoutubeDownloadPolicy.ForbiddenGiveUpHint());
             }
 
             return fallback.ExitCode;

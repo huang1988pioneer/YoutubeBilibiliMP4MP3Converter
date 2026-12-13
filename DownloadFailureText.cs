@@ -6,26 +6,26 @@ namespace YoutubeOrBilibiliMP3Converter;
 /// </summary>
 internal static class DownloadFailureText
 {
-    public static string Summarize(string? status, string? log, bool isMac)
+    public static bool ShouldOfferYtDlpUpdate(string? log) =>
+        !VideoAccess.LooksLikeAccountRequired(log)
+        && (YoutubeDownloadPolicy.LooksLikeOutdatedYtDlp(log)
+            || YoutubeDownloadPolicy.LooksLikeHttpForbidden(PickUsefulLine(log)));
+
+    public static string Summarize(string? status, string? log)
     {
         var useful = PickUsefulLine(log);
         if (VideoAccess.LooksLikeAccountRequired(useful) || VideoAccess.LooksLikeAccountRequired(log))
         {
             return string.IsNullOrWhiteSpace(useful) || IsOwnHint(useful)
                 ? VideoAccess.AccountRequiredHint()
-                : VideoAccess.AccountRequiredHint() + "\n" + useful;
+                : VideoAccess.AccountRequiredHint() + "\n" + Trim(useful);
         }
 
-        // An outdated yt-dlp is the root cause behind most 403s, so name it before
-        // sending anyone off to export cookies.txt.
-        if (YoutubeDownloadPolicy.LooksLikeOutdatedYtDlp(log))
+        // A version warning can accompany any error. Use the final attempt's error
+        // to decide whether the server actually returned 403.
+        if (YoutubeDownloadPolicy.LooksLikeHttpForbidden(useful))
         {
-            return YoutubeDownloadPolicy.OutdatedYtDlpFailureHint(isMac);
-        }
-
-        if (YoutubeDownloadPolicy.LooksLikeHttpForbidden(useful) || YoutubeDownloadPolicy.LooksLikeHttpForbidden(log))
-        {
-            return YoutubeDownloadPolicy.ForbiddenGiveUpHint(isMac);
+            return YoutubeDownloadPolicy.ForbiddenGiveUpHint(log);
         }
 
         // 567 has no meaning outside Bilibili, and the raw line ("Unknown Status") tells
@@ -37,7 +37,7 @@ internal static class DownloadFailureText
 
         if (!string.IsNullOrWhiteSpace(useful))
         {
-            return useful;
+            return Trim(useful);
         }
 
         var code = ExtractExitCode(log) ?? ExtractExitCode(status);
@@ -67,10 +67,10 @@ internal static class DownloadFailureText
                 || VideoAccess.LooksLikeAccountRequired(line)
                 || YoutubeDownloadPolicy.LooksLikeHttpForbidden(line))
             {
-                return Trim(line);
+                return line;
             }
 
-            fallback ??= Trim(line);
+            fallback ??= line;
         }
 
         return fallback;

@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -100,6 +99,9 @@ public sealed partial class MainWindow
     private string _shellSearchDraft = "";
     private string? _shellWarning;
     private string? _shellError;
+    private bool _offerYtDlpUpdate;
+    private bool _updatingYtDlp;
+    private (bool Success, string Message)? _ytDlpUpdateResult;
     private string? _shellDonePath;
     private string? _shellClipboardUrl;
     private string _shellSpeed = "";
@@ -380,11 +382,13 @@ public sealed partial class MainWindow
         };
         Avalonia.Automation.AutomationProperties.SetName(box, "影片連結");
         editor.Children.Add(box);
-        var submit = PrimaryButton(palette, "查看格式", () => _ = SubmitShellUrlAsync());
+        var submit = PrimaryButton(palette, "查看格式", () => _ = SubmitShellUrlAsync(), enabled: !_updatingYtDlp);
         void UpdateCount()
         {
             var count = ExtractHttpUrls(box.Text, _downloadPlaylist).Length;
-            submit.Content = count > 0 ? $"查看格式（{count} 個連結）" : "查看格式";
+            submit.Content = _updatingYtDlp
+                ? "正在更新 yt-dlp…"
+                : count > 0 ? $"查看格式（{count} 個連結）" : "查看格式";
         }
         UpdateCount();
         box.TextChanged += (_, _) =>
@@ -426,6 +430,10 @@ public sealed partial class MainWindow
             IsVisible = !string.IsNullOrEmpty(_shellWarning)
         };
         editor.Children.Add(_shellHintText);
+        if (_ytDlpUpdateResult is { } result)
+        {
+            editor.Children.Add(UpdateNotice(palette, result.Message, result.Success));
+        }
         page.Children.Add(SurfaceCard(palette, editor));
         page.Children.Add(Gap(14));
         page.Children.Add(BuildOutputLocation(palette));
@@ -819,17 +827,90 @@ public sealed partial class MainWindow
     private void BuildError(StackPanel page, ShellPalette palette)
     {
         var body = new StackPanel { Spacing = 10 };
-        body.Children.Add(Eyebrow("沒有完成", palette));
+        var canRetry = _offerYtDlpUpdate && _ytDlpUpdateResult is { Success: true };
+        body.Children.Add(Eyebrow(canRetry ? "已檢查 yt-dlp" : "沒有完成", palette));
         body.Children.Add(new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(_shellError) ? "這個連結沒有轉成檔案。" : _shellError,
+            Text = canRetry ? _ytDlpUpdateResult?.Message : FirstNonEmpty(_shellError, "這個連結沒有轉成檔案。"),
             Foreground = palette.Primary,
             FontSize = 18,
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap
         });
-        body.Children.Add(PrimaryButton(palette, "返回修改", () => ShowInput(clear: false)));
+        if (_offerYtDlpUpdate)
+        {
+            if (_ytDlpUpdateResult is { Success: false } failure)
+            {
+                body.Children.Add(UpdateNotice(palette, failure.Message, success: false));
+            }
+
+            var actions = new WrapPanel { ItemSpacing = 10, LineSpacing = 8 };
+            actions.Children.Add(canRetry
+                ? PrimaryButton(palette, "重新查看格式", () => _ = SubmitShellUrlAsync())
+                : YtDlpUpdateButton(palette));
+            actions.Children.Add(GhostButton(palette, "返回修改", () => ShowInput(clear: false)));
+            body.Children.Add(actions);
+        }
+        else
+        {
+            body.Children.Add(PrimaryButton(palette, "返回修改", () => ShowInput(clear: false)));
+        }
         page.Children.Add(SurfaceCard(palette, body));
+    }
+
+    private Button YtDlpUpdateButton(ShellPalette palette) =>
+        PrimaryButton(palette, _updatingYtDlp ? "正在更新 yt-dlp…" : "更新 yt-dlp",
+            () => _ = UpdateYtDlpAsync(), enabled: !_updatingYtDlp);
+
+    private static TextBlock UpdateNotice(ShellPalette palette, string message, bool success) => new()
+    {
+        Text = message,
+        Foreground = success ? palette.Primary : palette.Warn,
+        FontSize = 14,
+        TextWrapping = TextWrapping.Wrap,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
+    private async Task UpdateYtDlpAsync()
+    {
+        if (_updatingYtDlp)
+        {
+            return;
+        }
+
+        if (_shellSearching)
+        {
+            SetStatus("正在搜尋影片，請等搜尋完成再更新 yt-dlp。");
+            return;
+        }
+
+        _updatingYtDlp = true;
+        _ytDlpUpdateResult = null;
+        RenderShell();
+        try
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            var path = ToolLocator.FindExecutable("yt-dlp");
+            _ytDlpUpdateResult = path is null
+                ? (false, "找不到 yt-dlp，請回首頁安裝。")
+                : await YtDlpUpdater.RunAsync(path, deadline.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            _ytDlpUpdateResult = (false, "更新逾時，請檢查網路連線後再試。");
+        }
+        catch (Exception ex)
+        {
+            _ytDlpUpdateResult = (false, $"無法更新 yt-dlp。{ex.Message}");
+        }
+        finally
+        {
+            _updatingYtDlp = false;
+            if (_shellPhase is ShellPhase.Error or ShellPhase.Settings or ShellPhase.Input)
+            {
+                RenderShell();
+            }
+        }
     }
 
     private void BuildHistory(StackPanel page, ShellPalette palette)
@@ -947,6 +1028,20 @@ public sealed partial class MainWindow
         cookies.Children.Add(clearCookies);
         body.Children.Add(cookies);
 
+        if (ToolLocator.FindExecutable("yt-dlp") is not null)
+        {
+            var update = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            var notice = _ytDlpUpdateResult is { } result
+                ? UpdateNotice(palette, result.Message, result.Success)
+                : SectionLabel("下載工具", palette);
+            notice.VerticalAlignment = VerticalAlignment.Center;
+            update.Children.Add(notice);
+            var button = YtDlpUpdateButton(palette);
+            Grid.SetColumn(button, 1);
+            update.Children.Add(button);
+            body.Children.Add(update);
+        }
+
         body.Children.Add(SectionLabel("搜尋 YouTube / Bilibili", palette));
         var search = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         _shellSearchBox = new TextBox
@@ -975,6 +1070,7 @@ public sealed partial class MainWindow
         };
         search.Children.Add(_shellSearchBox);
         var searchButton = GhostButton(palette, "搜尋", () => _ = RunShellSearchAsync());
+        searchButton.IsEnabled = !_updatingYtDlp;
         searchButton.Margin = new Thickness(8, 0, 0, 0);
         Grid.SetColumn(searchButton, 1);
         search.Children.Add(searchButton);
@@ -1209,6 +1305,12 @@ public sealed partial class MainWindow
 
     private async Task SubmitShellUrlAsync()
     {
+        if (_updatingYtDlp)
+        {
+            ShowInput(clear: false);
+            return;
+        }
+
         if (_shellUrlBox is not null)
         {
             _shellDraft = _shellUrlBox.Text ?? "";
@@ -1224,6 +1326,8 @@ public sealed partial class MainWindow
         }
 
         _shellWarning = null;
+        _offerYtDlpUpdate = false;
+        _ytDlpUpdateResult = null;
         _urlBox.Text = string.Join(Environment.NewLine, urls);
         _formatChoices = [];
         var generation = ++_probeGeneration;
@@ -1303,6 +1407,7 @@ public sealed partial class MainWindow
         }
 
         _shellPhase = ShellPhase.Downloading;
+        _offerYtDlpUpdate = false;
         RenderShell();
         var items = await ConvertOrCancelCoreAsync();
         if (_shellPhase != ShellPhase.Downloading)
@@ -1341,10 +1446,9 @@ public sealed partial class MainWindow
         }
         else
         {
-            _shellError = DownloadFailureText.Summarize(
-                _statusText.Text,
-                RecentLogTail(),
-                RuntimeInformation.IsOSPlatform(OSPlatform.OSX));
+            var log = RecentLogTail();
+            _offerYtDlpUpdate = DownloadFailureText.ShouldOfferYtDlpUpdate(log);
+            _shellError = DownloadFailureText.Summarize(_statusText.Text, log);
             _shellPhase = ShellPhase.Error;
         }
 
@@ -1353,7 +1457,7 @@ public sealed partial class MainWindow
 
     private async Task RunShellSearchAsync()
     {
-        if (_shellSearching)
+        if (_shellSearching || _updatingYtDlp)
         {
             return;
         }

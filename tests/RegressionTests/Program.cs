@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using YoutubeOrBilibiliMP3Converter;
 
 if (args is ["--noisy-probe"])
@@ -19,18 +18,10 @@ var roaming = Path.Combine(root, "Roaming");
 
 try
 {
-    var probe = new ProcessStartInfo("dotnet")
-    {
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-        UseShellExecute = false,
-        CreateNoWindow = true
-    };
-    probe.ArgumentList.Add(typeof(Program).Assembly.Location);
-    probe.ArgumentList.Add("--noisy-probe");
+    var probe = ToolProcess.Create("dotnet", typeof(Program).Assembly.Location, "--noisy-probe");
     using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
     {
-        var result = await MainWindow.ReadParseOutputAsync(probe, deadline.Token);
+        var result = await ToolProcess.RunAsync(probe, deadline.Token);
         AssertTrue(result.ExitCode == 0 && result.Output == "metadata" && result.Error.Length == 1024 * 1024,
             "A full stderr pipe must not block metadata on stdout");
     }
@@ -39,7 +30,7 @@ try
     {
         try
         {
-            await MainWindow.ReadParseOutputAsync(probe, deadline.Token).WaitAsync(TimeSpan.FromSeconds(10));
+            await ToolProcess.RunAsync(probe, deadline.Token).WaitAsync(TimeSpan.FromSeconds(10));
             throw new InvalidOperationException("Cancellation must stop a stalled metadata probe");
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
@@ -226,6 +217,62 @@ try
     AssertTrue(macScript.Contains("brew install yt-dlp ffmpeg", StringComparison.Ordinal),
         "macOS installer script installs both tools");
 
+    var winget = YtDlpUpdater.CreateCommand("windows", @"C:\Users\Test\AppData\Local\Microsoft\WinGet\Links\yt-dlp.exe");
+    AssertEqual("winget.exe", winget.FileName, "WinGet installations update through WinGet");
+    AssertTrue(YtDlpUpdater.ManualUpdateHint(winget).Contains("winget upgrade yt-dlp.yt-dlp"),
+        "A failed WinGet update includes the manual Windows command");
+    AssertEqual("upgrade --id yt-dlp.yt-dlp --exact --source winget --disable-interactivity",
+        string.Join(' ', winget.ArgumentList), "Only yt-dlp is targeted, without interactive prompts");
+    var portable = YtDlpUpdater.CreateCommand("windows", @"D:\My Tools\yt-dlp.exe");
+    AssertEqual(@"D:\My Tools\yt-dlp.exe", portable.FileName, "A portable copy updates itself");
+    AssertEqual("--ignore-config -U", string.Join(' ', portable.ArgumentList),
+        "The standalone update must not pick up configured downloads");
+    AssertFalse(portable.UseShellExecute, "Update commands must not be interpreted by a shell");
+
+    if (!OperatingSystem.IsWindows())
+    {
+        var prefix = Path.Combine(root, "Test Homebrew");
+        var bin = Directory.CreateDirectory(Path.Combine(prefix, "bin")).FullName;
+        var cellar = Directory.CreateDirectory(Path.Combine(prefix, "Cellar", "yt-dlp", "1", "bin")).FullName;
+        var tool = Path.Combine(bin, "yt-dlp");
+        var target = Path.Combine(cellar, "yt-dlp");
+        var brew = Path.Combine(bin, "brew");
+        var version = Path.Combine(bin, "version");
+        File.WriteAllText(version, "2026.08.19");
+        File.WriteAllText(target, """
+            #!/bin/sh
+            test "$*" = "--ignore-config --version" || exit 2
+            cat "$(dirname "$0")/version"
+            """);
+        File.WriteAllText(brew, """
+            #!/bin/sh
+            test "$*" = "upgrade yt-dlp" || exit 3
+            echo 2026.12.01 > "$(dirname "$0")/version"
+            """);
+        File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        File.SetUnixFileMode(brew, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        File.CreateSymbolicLink(tool, target);
+        var command = YtDlpUpdater.CreateCommand("osx", tool);
+        AssertEqual(brew, command.FileName, "Use the same Homebrew prefix as the active yt-dlp");
+        AssertEqual("upgrade yt-dlp", string.Join(' ', command.ArgumentList), "Update only yt-dlp");
+        AssertTrue(YtDlpUpdater.ManualUpdateHint(command).Contains("brew upgrade yt-dlp"),
+            "A failed Homebrew update includes the manual macOS command");
+        if (OperatingSystem.IsMacOS())
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var updated = await YtDlpUpdater.RunAsync(tool, timeout.Token);
+            AssertTrue(updated.Success && updated.Message.Contains("2026.12.01"),
+                "Read back the installed version after upgrading");
+            var unchanged = await YtDlpUpdater.RunAsync(tool, timeout.Token);
+            AssertTrue(unchanged.Success && unchanged.Message.Contains("版本未變"),
+                "No available update must not look like a new version was installed");
+            File.WriteAllText(brew, "#!/bin/sh\nexit 7\n");
+            var failed = await YtDlpUpdater.RunAsync(tool, timeout.Token);
+            AssertTrue(!failed.Success && failed.Message.Contains("brew upgrade yt-dlp"),
+                "A failed update keeps a manual fallback");
+        }
+    }
+
     AssertEqual("會員影片", VideoAccess.Badge(VideoAccess.Classify("普通標題", null, "subscriber_only")),
         "YouTube subscriber_only is labeled as a member video");
     AssertEqual("付費影片", VideoAccess.Badge(VideoAccess.Classify("【充电专属】完整版", null, null)),
@@ -247,8 +294,7 @@ try
 
     var memberFailure = DownloadFailureText.Summarize(
         "正在轉換 1/1...",
-        "ERROR: [youtube] abc: Join this channel to get access to members-only content\n轉換失敗，結束碼 1",
-        isMac: true);
+        "ERROR: [youtube] abc: Join this channel to get access to members-only content\n轉換失敗，結束碼 1");
     AssertTrue(memberFailure.Contains("會員或付費", StringComparison.Ordinal),
         "Member download failures explain that cookies are required");
     AssertFalse(memberFailure.Contains("正在轉換", StringComparison.Ordinal),
@@ -256,8 +302,7 @@ try
 
     var forbidden = DownloadFailureText.Summarize(
         "正在轉換 1/1...",
-        "ERROR: unable to download video data: HTTP Error 403: Forbidden\n轉換失敗，結束碼 1",
-        isMac: true);
+        "ERROR: unable to download video data: HTTP Error 403: Forbidden\n轉換失敗，結束碼 1");
     AssertTrue(forbidden.Contains("403", StringComparison.Ordinal),
         "403 failures keep the YouTube hint");
     AssertTrue(forbidden.Contains("cookies.txt", StringComparison.Ordinal),
@@ -265,25 +310,30 @@ try
     AssertFalse(forbidden.Contains("正在轉換", StringComparison.Ordinal),
         "403 failures do not repeat the progress status");
 
-    // A 403 that comes with yt-dlp's own "older than 90 days" warning has one real fix:
-    // update yt-dlp. Sending the user to cookies.txt first is a dead end.
-    var outdatedForbidden = DownloadFailureText.Summarize(
-        "正在轉換 1/1...",
-        "WARNING: Your yt-dlp version (2026.07.04) is older than 90 days!\n"
-        + "ERROR: unable to download video data: HTTP Error 403: Forbidden\n轉換失敗，結束碼 1",
-        isMac: false);
-    AssertTrue(outdatedForbidden.Contains("winget upgrade yt-dlp.yt-dlp", StringComparison.Ordinal),
-        "An outdated yt-dlp 403 must name the Windows update command");
+    const string outdated = "WARNING: Your yt-dlp version (2026.08.19) is older than 90 days!\n";
+    const string http403 = "ERROR: unable to download video data: HTTP Error 403: Forbidden";
+    var outdatedForbidden = DownloadFailureText.Summarize("正在轉換 1/1...", outdated + http403 + "\n轉換失敗，結束碼 1");
+    AssertTrue(outdatedForbidden.Contains("403") && outdatedForbidden.Contains("90 天"),
+        "The update prompt explains both the server error and the warning");
     AssertFalse(outdatedForbidden.Contains("cookies.txt", StringComparison.Ordinal),
         "An outdated yt-dlp must be fixed before cookies are suggested");
-
-    var outdatedForbiddenMac = DownloadFailureText.Summarize(
-        "正在轉換 1/1...",
-        "WARNING: Your yt-dlp version (2026.07.04) is older than 90 days!\n"
-        + "ERROR: unable to download video data: HTTP Error 403: Forbidden",
-        isMac: true);
-    AssertTrue(outdatedForbiddenMac.Contains("brew upgrade yt-dlp", StringComparison.Ordinal),
-        "The macOS variant names brew upgrade");
+    AssertTrue(DownloadFailureText.ShouldOfferYtDlpUpdate(outdated + http403),
+        "The outdated 403 screen must offer a yt-dlp update");
+    AssertTrue(DownloadFailureText.ShouldOfferYtDlpUpdate(http403),
+        "A 403 without a version warning also offers an update");
+    AssertTrue(DownloadFailureText.ShouldOfferYtDlpUpdate(outdated),
+        "An outdated version can be updated even without a 403");
+    AssertFalse(DownloadFailureText.ShouldOfferYtDlpUpdate("ERROR: Connection timed out"),
+        "An unrelated network problem does not prompt a tool update");
+    AssertFalse(DownloadFailureText.ShouldOfferYtDlpUpdate(outdated + "ERROR: members-only content"),
+        "A member restriction takes priority over a version warning");
+    AssertEqual("ERROR: [youtube] abc: Video unavailable",
+        DownloadFailureText.Summarize("正在轉換 1/1...",
+            outdated + "ERROR: [youtube] abc: Video unavailable\n轉換失敗，結束碼 1"),
+        "An outdated version warning alone cannot establish a YouTube 403");
+    AssertEqual("ERROR: [youtube] abc: Video unavailable",
+        DownloadFailureText.Summarize(null, outdated + http403 + "\nERROR: [youtube] abc: Video unavailable"),
+        "A previous attempt's 403 must not hide the last error");
 
     // Our own hint lines must never be echoed back as the failure reason.
     AssertEqual("ERROR: unable to download video data: HTTP Error 403: Forbidden",
@@ -294,8 +344,7 @@ try
 
     var throttled = DownloadFailureText.Summarize(
         "正在轉換 1/1...",
-        "[download] Got error: HTTP Error 567: Unknown Status. Giving up after 8 retries\n轉換失敗，結束碼 1",
-        isMac: true);
+        "[download] Got error: HTTP Error 567: Unknown Status. Giving up after 8 retries\n轉換失敗，結束碼 1");
     AssertTrue(throttled.Contains("HTTP 567", StringComparison.Ordinal),
         "A Bilibili 567 is explained instead of the raw Unknown Status line");
     AssertEqual("0", YoutubeDownloadPolicy.MeasuredCdnCooldownMinutes.ToString(),
@@ -307,14 +356,14 @@ try
     AssertFalse(throttled.Contains("正在轉換", StringComparison.Ordinal),
         "A 567 failure does not repeat the progress status");
 
-    var bare = DownloadFailureText.Summarize("正在轉換 1/1...", "轉換失敗，結束碼 1", isMac: true);
+    var bare = DownloadFailureText.Summarize("正在轉換 1/1...", "轉換失敗，結束碼 1");
     AssertTrue(bare.Contains("結束碼 1", StringComparison.Ordinal),
         "A bare exit code is still reported");
     AssertFalse(bare.StartsWith("正在轉換", StringComparison.Ordinal),
         "A bare failure does not lead with the progress status");
 
     Console.WriteLine("PASS: cookie handling regression tests");
-    Console.WriteLine("PASS: YouTube 403 / Mac copy regression tests");
+    Console.WriteLine("PASS: YouTube 403 and yt-dlp update regression tests");
     Console.WriteLine("PASS: version and tool locator tests");
     Console.WriteLine("PASS: tool setup guide tests");
     return 0;

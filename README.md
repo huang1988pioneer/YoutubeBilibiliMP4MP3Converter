@@ -51,6 +51,12 @@ macOS 手動安裝：
 brew install yt-dlp ffmpeg
 ```
 
+### 更新 yt-dlp
+
+在「設定」按「更新 yt-dlp」。遇到 YouTube 403 或 yt-dlp 版本過舊的警告時，也可以從「沒有完成」畫面直接更新。更新完成後，這個畫面會顯示版本，按「重新查看格式」即可沿用原本的連結。
+
+程式會辨識 macOS 的 Homebrew 和 Windows 的 WinGet 安裝路徑，透過對應的套件管理工具更新。其他版本會嘗試使用 yt-dlp 內建更新功能，若不支援，請用原本的安裝方式更新。
+
 ## Windows 使用前安裝
 
 第一次使用前，請先安裝轉檔需要的兩個小工具。只要照下面做一次就好。
@@ -105,7 +111,7 @@ powershell -ExecutionPolicy Bypass -File .\build-windows.ps1 -Runtime win-arm64
 brew install yt-dlp ffmpeg
 ```
 
-YouTube 若出現 `HTTP Error 403: Forbidden`，多半是 `yt-dlp` 過舊。請先更新：
+若程式內的更新失敗，使用 Homebrew 安裝的版本可在終端機手動更新。
 
 ```bash
 brew upgrade yt-dlp
