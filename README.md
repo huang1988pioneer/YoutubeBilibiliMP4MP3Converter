@@ -94,6 +94,8 @@ powershell -ExecutionPolicy Bypass -File .\build-windows.ps1 -Runtime win-arm64
 
 推送 `v主版號.次版號.修訂號` 格式的 Git 標籤後，GitHub Actions 會核對標籤、專案與 macOS 版本，執行回歸測試並打包。驗證通過後會自動建立 GitHub Release，附上下載檔與 `SHA256SUMS.txt`。建議使用附註標籤（`git tag -a`），附註內容會成為發佈說明。
 
+若標籤已推送但尚未建立 Release，可從 GitHub Actions 的「Release」工作流程選擇「Run workflow」，在 `main` 分支輸入原標籤重新打包發佈。
+
 若要在本機打包，請在 macOS 執行下列指令。
 
 ```bash

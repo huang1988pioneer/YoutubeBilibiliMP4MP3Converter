@@ -4,17 +4,28 @@ on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: ${{ !github.event.deleted }}
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -22,7 +33,7 @@ jobs:
       - name: Check project and bundle versions against the tag
         run: |
           version=$(dotnet msbuild YoutubeOrBilibiliMP3Converter.csproj -getProperty:Version)
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$RELEASE_TAG" = "v$version"
           test "$version" = "$(plutil -extract CFBundleShortVersionString raw Info.plist)"
       - name: Run regression tests
         run: dotnet run -c Release --project tests/RegressionTests
@@ -36,5 +47,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --notes-from-tag --title "YoutubeOrBilibiliMP3Converter $GITHUB_REF_NAME"
+          gh release create "$RELEASE_TAG" dist/* --verify-tag --notes-from-tag \
+            --title "YoutubeOrBilibiliMP3Converter $RELEASE_TAG"
