@@ -17,6 +17,7 @@ using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using IoPath = System.IO.Path;
 
 namespace YoutubeOrBilibiliMP3Converter;
@@ -3489,7 +3490,13 @@ public sealed partial class MainWindow : Window
                 AppendLog($"\u983b\u9053\u95dc\u6ce8: {info.ChannelFollowerCount.Value:N0}");
             }
 
-            _ = LoadPreviewThumbnailAsync(info.ThumbnailUrl);
+            // The format picker loads its own preview. Don't start another TLS
+            // connection for the legacy preview when it isn't in the window.
+            if (_previewImage.IsAttachedToVisualTree())
+            {
+                _ = LoadPreviewThumbnailAsync(info.ThumbnailUrl);
+            }
+
             // Do not auto-start NativeWebView. On macOS it is a native overlay that
             // does not scroll with Avalonia content and clips the convert button.
             if (!info.IsChannel)

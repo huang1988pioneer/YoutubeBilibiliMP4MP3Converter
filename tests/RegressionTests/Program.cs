@@ -228,6 +228,8 @@ try
     AssertEqual("--ignore-config -U", string.Join(' ', portable.ArgumentList),
         "The standalone update must not pick up configured downloads");
     AssertFalse(portable.UseShellExecute, "Update commands must not be interpreted by a shell");
+    AssertTrue(portable.CreateNoWindow && winget.CreateNoWindow && probe.CreateNoWindow,
+        "Metadata probes and tool updates must run without extra windows");
 
     if (!OperatingSystem.IsWindows())
     {
@@ -253,6 +255,8 @@ try
         File.SetUnixFileMode(brew, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         File.CreateSymbolicLink(tool, target);
         var command = YtDlpUpdater.CreateCommand("osx", tool);
+        AssertTrue(command.CreateNoWindow && !command.UseShellExecute,
+            "Homebrew updates must not open a terminal");
         AssertEqual(brew, command.FileName, "Use the same Homebrew prefix as the active yt-dlp");
         AssertEqual("upgrade yt-dlp", string.Join(' ', command.ArgumentList), "Update only yt-dlp");
         AssertTrue(YtDlpUpdater.ManualUpdateHint(command).Contains("brew upgrade yt-dlp"),

@@ -65,6 +65,12 @@ publish_rid() {
 publish_single() {
   local rid="$1"
   local out="$STAGE/single/$rid"
+  # The compressed .NET 8 bundle can abort during TLS on macOS. Keep the
+  # app self-contained and let the DMG compress the executable instead.
+  local compress=true
+  if [[ "$rid" == osx-* ]]; then
+    compress=false
+  fi
   echo "==> publish single-file $rid"
   dotnet publish \
     -c Release \
@@ -72,7 +78,7 @@ publish_single() {
     --self-contained true \
     -p:PublishSingleFile=true \
     -p:IncludeNativeLibrariesForSelfExtract=true \
-    -p:EnableCompressionInSingleFile=true \
+    -p:EnableCompressionInSingleFile="$compress" \
     -p:UsedAvaloniaProducts= \
     -p:DebugType=None \
     -p:DebugSymbols=false \
@@ -102,16 +108,14 @@ package_dmg() {
   local app="$root/${NAME}.app"
   rm -rf "$root"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-  # macOS single-file publish keeps native dylibs (Skia, HarfBuzz, AvaloniaNative)
-  # beside the executable, so ship them inside the bundle.
   cp -R "$STAGE/single/$rid"/. "$app/Contents/MacOS/"
   find "$app/Contents/MacOS" -name "*.pdb" -delete
   cp "$ROOT/Info.plist" "$app/Contents/Info.plist"
   cp "$ROOT/Assets/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
   chmod +x "$app/Contents/MacOS/${NAME}"
-  if command -v codesign >/dev/null 2>&1; then
-    codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
-  fi
+  codesign --force --deep --sign - "$app"
+  codesign --verify --deep --strict "$app"
+  python3 "$ROOT/tests/verify-macos-app.py" "$app" "$STAGE/publish/$rid"
   ln -s /Applications "$root/Applications"
   write_usage "$root/README.txt" "macOS"
   hdiutil create \
@@ -121,6 +125,7 @@ package_dmg() {
     -format UDZO \
     -ov \
     "$DIST/$dmg_name" >/dev/null
+  unlink "$root/Applications"
   echo "created $DIST/$dmg_name"
 }
 
