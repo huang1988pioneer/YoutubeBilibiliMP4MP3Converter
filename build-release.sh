@@ -43,7 +43,7 @@ ${NAME} ${VERSION}  (${platform})
   macOS:    brew install yt-dlp ffmpeg
   Linux:    請用發行版套件或官方二進位安裝 yt-dlp 與 ffmpeg
 
-YouTube 若出現 HTTP 403，請先更新 yt-dlp。
+遇到 YouTube 403 時，可在錯誤畫面或「設定」按「更新 yt-dlp」。
 EOF
 }
 

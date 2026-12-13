@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - name: Check project and bundle versions against the tag
+        run: |
+          version=$(dotnet msbuild YoutubeOrBilibiliMP3Converter.csproj -getProperty:Version)
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$version" = "$(plutil -extract CFBundleShortVersionString raw Info.plist)"
+      - name: Run regression tests
+        run: dotnet run -c Release --project tests/RegressionTests
+      - name: Package and verify downloads
+        run: |
+          ./build-release.sh
+          cd dist
+          shasum -a 256 -c SHA256SUMS.txt
+          for image in *.dmg; do hdiutil verify "$image"; done
+      - name: Publish the tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --notes-from-tag --title "YoutubeOrBilibiliMP3Converter $GITHUB_REF_NAME"
