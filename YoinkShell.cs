@@ -19,6 +19,7 @@ public sealed partial class MainWindow
     {
         Input,
         Probing,
+        Playlist,
         Picking,
         Downloading,
         Done,
@@ -91,6 +92,7 @@ public sealed partial class MainWindow
     private bool _shellRecallSilent;
     private string? _shellBatchPosition;
     private string? _shellBatchSummary;
+    private string[] _failedPlaylistUrls = [];
     private bool _shellCancelRequested;
     private bool _shellProcessing;
     private bool _shellSearching;
@@ -101,6 +103,7 @@ public sealed partial class MainWindow
     private string? _shellError;
     private bool _offerYtDlpUpdate;
     private bool _updatingYtDlp;
+    private CancellationTokenSource? _toolUpdate;
     private (bool Success, string Message)? _ytDlpUpdateResult;
     private string? _shellDonePath;
     private string? _shellClipboardUrl;
@@ -209,6 +212,9 @@ public sealed partial class MainWindow
                     break;
                 case ShellPhase.Probing:
                     BuildProbing(page, palette);
+                    break;
+                case ShellPhase.Playlist:
+                    BuildPlaylist(page, palette, _playlist!);
                     break;
                 case ShellPhase.Picking:
                     BuildPicking(page, palette);
@@ -349,7 +355,7 @@ public sealed partial class MainWindow
         var heading = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         heading.Children.Add(new TextBlock
         {
-            Text = "影片連結",
+            Text = "影片或播放清單",
             FontSize = 20,
             FontWeight = FontWeight.SemiBold,
             Foreground = palette.Primary,
@@ -363,7 +369,7 @@ public sealed partial class MainWindow
         var box = new TextBox
         {
             Text = _shellDraft,
-            PlaceholderText = "貼上 YouTube 或 Bilibili 網址…",
+            PlaceholderText = "貼上 YouTube 或 Bilibili 影片、播放清單或空間合集網址…",
             PlaceholderForeground = palette.Gray,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
@@ -380,15 +386,16 @@ public sealed partial class MainWindow
             Padding = new Thickness(12, 10),
             VerticalContentAlignment = VerticalAlignment.Top
         };
-        Avalonia.Automation.AutomationProperties.SetName(box, "影片連結");
+        Avalonia.Automation.AutomationProperties.SetName(box, "影片或播放清單");
         editor.Children.Add(box);
         var submit = PrimaryButton(palette, "查看格式", () => _ = SubmitShellUrlAsync(), enabled: !_updatingYtDlp);
         void UpdateCount()
         {
-            var count = ExtractHttpUrls(box.Text, _downloadPlaylist).Length;
+            var urls = ExtractHttpUrls(box.Text, _downloadPlaylist);
             submit.Content = _updatingYtDlp
                 ? "正在更新 yt-dlp…"
-                : count > 0 ? $"查看格式（{count} 個連結）" : "查看格式";
+                : urls.Any(url => PlaylistSource.Parse(url) != null) ? "查看播放清單"
+                : urls.Length > 0 ? $"查看格式（{urls.Length} 個連結）" : "查看格式";
         }
         UpdateCount();
         box.TextChanged += (_, _) =>
@@ -457,7 +464,7 @@ public sealed partial class MainWindow
         };
         _shellStatusLine = new TextBlock
         {
-            Text = string.IsNullOrWhiteSpace(_statusText.Text) ? "正在讀取影片資訊…" : _statusText.Text,
+            Text = _playlistStatus ?? (string.IsNullOrWhiteSpace(_statusText.Text) ? "正在讀取影片資訊…" : _statusText.Text),
             Foreground = palette.Primary,
             FontSize = 16,
             FontWeight = FontWeight.SemiBold,
@@ -487,6 +494,24 @@ public sealed partial class MainWindow
             _formatChoices = FormatChoiceBuilder.Fallback();
         }
 
+        if (_playlist != null)
+            BuildPlaylistFormatHeader(page, palette, _playlist);
+        else
+            BuildVideoFormatHeader(page, palette);
+
+        page.Children.Add(Gap(12));
+        var rows = new StackPanel { Spacing = 6 };
+        for (var index = 0; index < _formatChoices.Count; index++)
+        {
+            rows.Children.Add(BuildFormatRow(palette, index));
+        }
+
+        page.Children.Add(rows);
+        PaintFormatRows();
+    }
+
+    private void BuildVideoFormatHeader(StackPanel page, ShellPalette palette)
+    {
         var info = _parsedInfo;
         var preview = BuildPreviewImage(palette);
         if (preview is not null)
@@ -544,16 +569,6 @@ public sealed partial class MainWindow
                 TextWrapping = TextWrapping.Wrap
             });
         }
-
-        page.Children.Add(Gap(12));
-        var rows = new StackPanel { Spacing = 6 };
-        for (var index = 0; index < _formatChoices.Count; index++)
-        {
-            rows.Children.Add(BuildFormatRow(palette, index));
-        }
-
-        page.Children.Add(rows);
-        PaintFormatRows();
     }
 
     private Control BuildFormatRow(ShellPalette palette, int index)
@@ -780,6 +795,7 @@ public sealed partial class MainWindow
         body.Children.Add(new TextBlock
         {
             Text = _shellBatchSummary ?? "檔案已經存好",
+            TextWrapping = TextWrapping.Wrap,
             Foreground = palette.Primary,
             FontSize = 24,
             FontWeight = FontWeight.SemiBold
@@ -812,12 +828,16 @@ public sealed partial class MainWindow
             });
         }
 
-        var actions = new StackPanel
+        if (_playlist != null && _failedPlaylistUrls.Length > 0)
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            Margin = new Thickness(0, 10, 0, 0)
-        };
+            var failed = _failedPlaylistUrls.ToHashSet(StringComparer.Ordinal);
+            body.Children.Add(GhostButton(palette, "只勾選失敗的影片", () =>
+            {
+                _playlist.SelectFailed(failed);
+                BackToPlaylist(_playlist);
+            }));
+        }
+        var actions = new WrapPanel { ItemSpacing = 10, LineSpacing = 8, Margin = new Thickness(0, 10, 0, 0) };
         actions.Children.Add(PrimaryButton(palette, _shellBatchSummary is null ? "開啟檔案" : "開啟輸出資料夾", OpenFinishedFile));
         actions.Children.Add(GhostButton(palette, "再轉一支", () => ShowInput(clear: true)));
         body.Children.Add(actions);
@@ -855,6 +875,9 @@ public sealed partial class MainWindow
         {
             body.Children.Add(PrimaryButton(palette, "返回修改", () => ShowInput(clear: false)));
         }
+        if (_playlist != null)
+            body.Children.Add(GhostButton(palette, _playlist.ChoosingLists ? "重選播放清單" : "重選影片",
+                () => BackToPlaylist(_playlist)));
         page.Children.Add(SurfaceCard(palette, body));
     }
 
@@ -878,9 +901,9 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (_shellSearching)
+        if (_shellSearching || _toolInstallation != null)
         {
-            SetStatus("正在搜尋影片，請等搜尋完成再更新 yt-dlp。");
+            SetStatus("請等搜尋或安裝完成再更新 yt-dlp。");
             return;
         }
 
@@ -890,6 +913,7 @@ public sealed partial class MainWindow
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            _toolUpdate = deadline;
             var path = ToolLocator.FindExecutable("yt-dlp");
             _ytDlpUpdateResult = path is null
                 ? (false, "找不到 yt-dlp，請回首頁安裝。")
@@ -905,6 +929,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            _toolUpdate = null;
             _updatingYtDlp = false;
             if (_shellPhase is ShellPhase.Error or ShellPhase.Settings or ShellPhase.Input)
             {
@@ -1002,7 +1027,7 @@ public sealed partial class MainWindow
                 _subtitleCheckBox.IsChecked = value;
             }
         }));
-        body.Children.Add(BindCheck(palette, "下載整份播放清單", _downloadPlaylist, value =>
+        body.Children.Add(BindCheck(palette, "YouTube 影片網址含清單時，也列出整份播放清單", _downloadPlaylist, value =>
         {
             if (_playlistCheckBox.IsChecked != value)
             {
@@ -1169,7 +1194,11 @@ public sealed partial class MainWindow
         var buttons = new WrapPanel { ItemSpacing = 8, LineSpacing = 8 };
         if (ToolSetupGuide.SupportsOneClickInstall(os))
         {
-            buttons.Children.Add(GhostButton(palette, "一鍵安裝", LaunchToolInstaller));
+            var install = GhostButton(palette, "一鍵安裝", LaunchToolInstaller);
+            install.IsEnabled = _toolInstallation == null && !_updatingYtDlp;
+            buttons.Children.Add(install);
+            if (_installationStatus != null)
+                stack.Children.Add(UpdateNotice(palette, _installationStatus, _toolInstallation != null));
         }
 
         buttons.Children.Add(GhostButton(palette, "複製指令", () => _ = CopyInstallCommandAsync()));
@@ -1225,6 +1254,10 @@ public sealed partial class MainWindow
                 RecallUrl(-1);
                 e.Handled = true;
                 break;
+            case ShellPhase.Playlist when e.Key == Key.Escape:
+                BackToPlaylist(_playlist?.Parent);
+                e.Handled = true;
+                break;
             case ShellPhase.Picking:
                 HandlePickingKey(e);
                 break;
@@ -1278,7 +1311,7 @@ public sealed partial class MainWindow
 
         if (e.Key == Key.Escape)
         {
-            ShowInput(clear: false);
+            BackToPlaylist(_playlist);
             e.Handled = true;
             return;
         }
@@ -1330,6 +1363,13 @@ public sealed partial class MainWindow
         _ytDlpUpdateResult = null;
         _urlBox.Text = string.Join(Environment.NewLine, urls);
         _formatChoices = [];
+        _playlist = null;
+        _playlistStatus = null;
+        if (urls.Any(url => PlaylistSource.Parse(url) != null))
+        {
+            await LoadPlaylistsAsync(urls.Select(url => new PlaylistItem(url, url)).ToArray());
+            return;
+        }
         var generation = ++_probeGeneration;
         _shellPhase = ShellPhase.Probing;
         RenderShell();
@@ -1396,6 +1436,7 @@ public sealed partial class MainWindow
         _shellCancelRequested = false;
         _shellBatchPosition = null;
         _shellBatchSummary = null;
+        _failedPlaylistUrls = [];
         if (choice.Kind == "audio")
         {
             SetOutputFormat("MP3");
@@ -1409,7 +1450,7 @@ public sealed partial class MainWindow
         _shellPhase = ShellPhase.Downloading;
         _offerYtDlpUpdate = false;
         RenderShell();
-        var items = await ConvertOrCancelCoreAsync();
+        var items = await ConvertOrCancelCoreAsync(_playlist?.Selected);
         if (_shellPhase != ShellPhase.Downloading)
         {
             return;
@@ -1433,7 +1474,16 @@ public sealed partial class MainWindow
         var item = items[0];
         var completed = items.Count(entry => entry.State == DownloadState.Completed);
         if (items.Count > 1)
-            _shellBatchSummary = $"已完成 {completed} / {items.Count} 個連結";
+        {
+            _shellBatchSummary = $"已完成 {completed} / {items.Count} 支影片";
+            if (completed < items.Count)
+            {
+                _shellBatchSummary += $"，{items.Count - completed} 支失敗";
+                if (_playlist != null)
+                    _failedPlaylistUrls = items.Where(entry => entry.State == DownloadState.Failed)
+                        .Select(entry => entry.Url).ToArray();
+            }
+        }
         if (completed > 0)
         {
             _shellDonePath = items.Count > 1 || string.IsNullOrWhiteSpace(item.OutputPath) ? _outputBox.Text : item.OutputPath;
@@ -1583,6 +1633,7 @@ public sealed partial class MainWindow
         }
 
         _shellError = null;
+        _playlist = null;
         _shellPhase = ShellPhase.Input;
         RenderShell();
     }
@@ -1605,7 +1656,8 @@ public sealed partial class MainWindow
         {
             _probeGeneration++;
             CancelUrlParse();
-            ShowInput(clear: false);
+            _playlistStatus = null;
+            BackToPlaylist(_playlist);
             return;
         }
 
@@ -2125,7 +2177,7 @@ public sealed partial class MainWindow
         {
             actions.Children.Add(NavButton("取消", "M6,6 L18,18 M18,6 L6,18", CancelShellActivity));
         }
-        else if (_shellPhase is ShellPhase.History or ShellPhase.Settings or ShellPhase.Picking or ShellPhase.Done or ShellPhase.Error)
+        else if (_shellPhase is ShellPhase.History or ShellPhase.Settings or ShellPhase.Playlist or ShellPhase.Picking or ShellPhase.Done or ShellPhase.Error)
         {
             actions.Children.Add(NavButton("回首頁", "M10,5 L3,12 L10,19 M4,12 H21", () => ShowInput(clear: false)));
             if (_shellPhase != ShellPhase.Settings)

@@ -613,7 +613,14 @@ public sealed partial class MainWindow : Window
                 RefreshToolSetup();
             }
         };
-        Closed += (_, _) => CancelUrlParse();
+        Closed += (_, _) =>
+        {
+            _toolInstallation?.Cancel();
+            _toolUpdate?.Cancel();
+            _probeGeneration++;
+            CancelUrlParse();
+            _conversionTokenSource?.Cancel();
+        };
         Closing += (_, _) => StopEmbeddedPreview(clearStatus: false);
     }
 
@@ -1154,6 +1161,7 @@ public sealed partial class MainWindow : Window
                 {
                     FileName = "open",
                     ArgumentList = { "-R", path },
+                    CreateNoWindow = true,
                     UseShellExecute = false
                 });
                 return true;
@@ -4833,7 +4841,7 @@ public sealed partial class MainWindow : Window
         await ConvertOrCancelCoreAsync();
     }
 
-    private async Task<List<DownloadItemView>> ConvertOrCancelCoreAsync()
+    private async Task<List<DownloadItemView>> ConvertOrCancelCoreAsync(PlaylistSelection.Row[]? selection = null)
     {
         if (_shellCancelRequested)
         {
@@ -4846,7 +4854,7 @@ public sealed partial class MainWindow : Window
             return [];
         }
 
-        var urls = GetInputUrls();
+        var urls = selection?.Select(row => row.Item.Url).ToArray() ?? GetInputUrls();
         if (urls.Length == 0)
         {
             SetStatus("\u8acb\u81f3\u5c11\u8f38\u5165\u4e00\u500b YouTube \u6216 Bilibili \u7db2\u5740");
@@ -4876,21 +4884,19 @@ public sealed partial class MainWindow : Window
         }
 
         var pending = new List<DownloadItemView>();
-        foreach (var url in urls)
+        for (var i = 0; i < urls.Length; i++)
         {
-            var title = _parsedInfo is not null
-                && (string.Equals(_parsedInfo.Url, url, StringComparison.OrdinalIgnoreCase)
-                    || UrlsLikelySameVideo(_parsedInfo.Url, url)
+            var url = urls[i];
+            var row = selection?[i];
+            var title = row != null
+                ? row.Item.Title
+                : _parsedInfo is not null && (UrlsLikelySameVideo(_parsedInfo.Url, url)
                     || UrlsLikelySameVideo(_parsedInfo.WebpageUrl, url))
-                ? _parsedInfo.Title
-                : url;
-            if (_downloadPlaylist && LooksLikePlaylistUrl(url))
-            {
-                title = "\u64ad\u653e\u6e05\u55ae \u00b7 " + title;
-            }
+                    ? _parsedInfo.Title : url;
 
             var existing = _downloadItems.FirstOrDefault(i =>
                 string.Equals(i.Url, url, StringComparison.Ordinal)
+                && i.PlaylistTemplate == row?.OutputTemplate
                 && (_outputFormat != "MP4" || i.Quality == _mp4Quality)
                 && string.Equals(i.Format, _outputFormat, StringComparison.OrdinalIgnoreCase));
             if (existing is not null)
@@ -4906,7 +4912,10 @@ public sealed partial class MainWindow : Window
                 continue;
             }
 
-            var item = new DownloadItemView(title, url, _outputFormat, _mp4Quality);
+            var item = new DownloadItemView(title, url, _outputFormat, _mp4Quality)
+            {
+                PlaylistTemplate = row?.OutputTemplate
+            };
             item.OnRemove = () =>
             {
                 if (item.State == DownloadState.Running)
@@ -4944,9 +4953,8 @@ public sealed partial class MainWindow : Window
             AppendLog($"MP4 \u756b\u8cea: {_mp4Quality}");
         }
 
-        AppendLog(_downloadPlaylist
-            ? "\u64ad\u653e\u6e05\u55ae: \u958b\u555f\uff08\u6574\u4efd\u4e0b\u8f09\uff09"
-            : "\u64ad\u653e\u6e05\u55ae: \u95dc\u9589\uff08\u50c5\u55ae\u4e00\u5f71\u7247\uff09");
+        if (selection != null)
+            AppendLog($"播放清單已選 {selection.Length} 支影片");
 
         AppendLog(_includeSubtitles
             ? "\u5b57\u5e55: \u958b\u555f\uff08\u4e2d\u6587\u512a\u5148\uff0c\u5916\u639b .srt\uff1bMP4 \u5167\u5d4c\uff1bMP3 \u751f\u6210 .lrc\uff09"
@@ -4965,12 +4973,12 @@ public sealed partial class MainWindow : Window
                 }
 
                 _activeDownload = item;
-                if (_shellPhase == ShellPhase.Downloading && pending.Count > 1)
+                if (_shellPhase == ShellPhase.Downloading && (pending.Count > 1 || selection != null))
                 {
                     _shellPercent = 0;
                     _shellSpeed = "";
                     _shellProcessing = false;
-                    _shellBatchPosition = $"第 {index + 1} / {pending.Count} 個連結";
+                    _shellBatchPosition = $"第 {index + 1} / {pending.Count} 支影片";
                     RenderShell();
                 }
                 _lastMediaOutputPath = null;
@@ -5494,8 +5502,19 @@ public sealed partial class MainWindow : Window
         startInfo.ArgumentList.Add("--concurrent-fragments");
         startInfo.ArgumentList.Add(
             YoutubeDownloadPolicy.ConcurrentFragments(url).ToString(CultureInfo.InvariantCulture));
-        // Optional full playlist download; default remains single-video only.
-        startInfo.ArgumentList.Add(_downloadPlaylist ? "--yes-playlist" : "--no-playlist");
+        // The picker already expanded each selected row. Keep the media and subtitle
+        // passes scoped to that video, even if the watch-page preference is on.
+        var expand = _downloadPlaylist && item?.PlaylistTemplate == null;
+        startInfo.ArgumentList.Add(expand ? "--yes-playlist" : "--no-playlist");
+        if (item?.PlaylistTemplate != null)
+        {
+            // An already downloaded video may not produce the usual destination log.
+            startInfo.ArgumentList.Add("--print");
+            startInfo.ArgumentList.Add("after_move:Destination: %(filepath)s");
+            startInfo.ArgumentList.Add("--no-simulate");
+            startInfo.ArgumentList.Add("--no-quiet");
+            startInfo.ArgumentList.Add("--progress");
+        }
 
         // Subtitles are handled in a separate pass so HTTP 429 on captions cannot abort media.
         if (includeSubtitles)
@@ -5531,17 +5550,17 @@ public sealed partial class MainWindow : Window
         startInfo.ArgumentList.Add("--paths");
         startInfo.ArgumentList.Add(outputPath);
         startInfo.ArgumentList.Add("--output");
-        // Playlist mode: number files so titles don't collide across entries.
-        startInfo.ArgumentList.Add(_downloadPlaylist
-            ? "%(playlist_index&{} - |)s%(title)s.%(ext)s"
-            : "%(title)s.%(ext)s");
-        startInfo.ArgumentList.Add(NormalizeMediaUrl(url, preservePlaylistParams: _downloadPlaylist));
+        startInfo.ArgumentList.Add(OutputTemplate(item, expand));
+        startInfo.ArgumentList.Add(NormalizeMediaUrl(url, preservePlaylistParams: expand));
 
         var exitCode = await RunProcessAsync(startInfo, token, item);
         return new YtDlpAttemptResult(
             exitCode,
             UsedAutomaticBrowserCookies: cookieSelection?.IsAutomaticBrowser == true);
     }
+
+    private static string OutputTemplate(DownloadItemView? item, bool expand) =>
+        item?.PlaylistTemplate ?? (expand ? "%(playlist_index&{} - |)s%(title)s.%(ext)s" : "%(title)s.%(ext)s");
 
     private async Task RunSubtitleDownloadAsync(
         string ytDlpPath,
@@ -5584,7 +5603,8 @@ public sealed partial class MainWindow : Window
             startInfo.ArgumentList.Add("--ffmpeg-location");
             startInfo.ArgumentList.Add(IoPath.GetDirectoryName(ffmpegPath) ?? ffmpegPath);
             startInfo.ArgumentList.Add("--newline");
-            startInfo.ArgumentList.Add(_downloadPlaylist ? "--yes-playlist" : "--no-playlist");
+            var expand = _downloadPlaylist && item?.PlaylistTemplate == null;
+            startInfo.ArgumentList.Add(expand ? "--yes-playlist" : "--no-playlist");
             startInfo.ArgumentList.Add("--ignore-errors");
             startInfo.ArgumentList.Add("--retries");
             startInfo.ArgumentList.Add("3");
@@ -5599,12 +5619,10 @@ public sealed partial class MainWindow : Window
             startInfo.ArgumentList.Add("--paths");
             startInfo.ArgumentList.Add(outputPath);
             startInfo.ArgumentList.Add("--output");
-            startInfo.ArgumentList.Add(_downloadPlaylist
-                ? "%(playlist_index&{} - |)s%(title)s.%(ext)s"
-                : "%(title)s.%(ext)s");
+            startInfo.ArgumentList.Add(OutputTemplate(item, expand));
             AddBilibiliBrowserHeaders(startInfo, url);
             _ = AddCookieArguments(startInfo, url);
-            startInfo.ArgumentList.Add(NormalizeMediaUrl(url, preservePlaylistParams: _downloadPlaylist));
+            startInfo.ArgumentList.Add(NormalizeMediaUrl(url, preservePlaylistParams: expand));
 
             var code = await RunProcessAsync(startInfo, token, item);
             if (code == 0 && HasAnySubtitleNearLatestMedia(outputPath, outputFormat, _lastMediaOutputPath))
@@ -5649,24 +5667,16 @@ public sealed partial class MainWindow : Window
             throw new InvalidOperationException("\u7121\u6cd5\u555f\u52d5 yt-dlp\u3002");
         }
 
+        using var registration = token.Register(() =>
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+        });
         var outputTask = ReadProcessStreamAsync(process.StandardOutput.BaseStream, token, item);
         var errorTask = ReadProcessStreamAsync(process.StandardError.BaseStream, token, item);
 
-        try
-        {
-            await process.WaitForExitAsync(token);
-            await Task.WhenAll(outputTask, errorTask);
-        }
-        catch (OperationCanceledException)
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-            }
-
-            throw;
-        }
-
+        await Task.WhenAll(outputTask, errorTask, process.WaitForExitAsync(token));
+        token.ThrowIfCancellationRequested();
         return process.ExitCode;
     }
 
@@ -6499,23 +6509,6 @@ public sealed partial class MainWindow : Window
          || uri.Host.Contains("youtube-nocookie.com", StringComparison.OrdinalIgnoreCase))
         && uri.AbsolutePath.StartsWith("/playlist", StringComparison.OrdinalIgnoreCase);
 
-    private static bool LooksLikePlaylistUrl(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-        {
-            return url.Contains("list=", StringComparison.OrdinalIgnoreCase)
-                || url.Contains("/playlist", StringComparison.OrdinalIgnoreCase);
-        }
-
-        if (IsYouTubePlaylistPageUri(uri))
-        {
-            return true;
-        }
-
-        var list = GetQueryParameter(uri, "list");
-        return !string.IsNullOrWhiteSpace(list);
-    }
-
     private static bool UrlsLikelySameVideo(string? a, string? b)
     {
         if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
@@ -6947,52 +6940,39 @@ public sealed partial class MainWindow : Window
         }
     };
 
-    private void LaunchToolInstaller()
+    private CancellationTokenSource? _toolInstallation;
+    private string? _installationStatus;
+
+    private async void LaunchToolInstaller()
     {
+        if (_toolInstallation != null || _updatingYtDlp)
+            return;
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+        _toolInstallation = deadline;
+        _installationStatus = "正在安裝 yt-dlp 和 ffmpeg…";
+        RenderShell();
         try
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                var script = IoPath.Combine(IoPath.GetTempPath(), "install-converter-tools.command");
-                File.WriteAllText(script, ToolSetupGuide.BuildMacInstallScript());
-                File.SetUnixFileMode(script,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "open",
-                    ArgumentList = { "-a", "Terminal", script },
-                    UseShellExecute = false
-                });
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                var command = ToolSetupGuide.GetInstallCommand("windows", hasHomebrew: false);
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoExit -Command \"{command}; Write-Host ''; Write-Host '\u5b8c\u6210\u5f8c\u8acb\u95dc\u9589\u6b64\u8996\u7a97\uff0c\u56de\u5230{PlatformCopy.ProductName}\u6309\u300c\u91cd\u65b0\u6aa2\u67e5\u300d\u3002'\"",
-                    UseShellExecute = true,
-                    Verb = "runas"
-                });
-            }
-            else
-            {
-                return;
-            }
-
-            SetStatus("\u5df2\u958b\u555f\u5b89\u88dd\u8996\u7a97\uff0c\u8acb\u4f9d\u756b\u9762\u6307\u793a\u5b8c\u6210\u5b89\u88dd");
-            AppendLog("\u5df2\u555f\u52d5\u914d\u5957\u5de5\u5177\u5b89\u88dd\u7a0b\u5e8f");
+            var command = ToolSetupGuide.CreateInstaller(ToolSetupGuide.CurrentOs);
+            var (code, output, error) = await ToolProcess.RunAsync(command, deadline.Token);
+            var detail = FirstNonEmpty(error, output, $"結束碼 {code}").Trim();
+            _installationStatus = code == 0 ? "安裝已結束，請重新檢查工具。"
+                : $"安裝沒有完成。{Truncate(detail, 240)}";
         }
-        catch (System.ComponentModel.Win32Exception ex) when (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        catch (OperationCanceledException)
         {
-            // Declining the administrator prompt lands here.
-            SetStatus("\u5b89\u88dd\u5df2\u53d6\u6d88\uff1b\u4e5f\u53ef\u4ee5\u6309\u300c\u8907\u88fd\u6307\u4ee4\u300d\u81ea\u884c\u57f7\u884c");
-            AppendLog(ex.Message);
+            _installationStatus = "安裝已取消或逾時，請重新檢查。";
         }
         catch (Exception ex)
         {
-            SetStatus("\u7121\u6cd5\u81ea\u52d5\u958b\u555f\u5b89\u88dd\u8996\u7a97\uff0c\u8acb\u6309\u300c\u8907\u88fd\u6307\u4ee4\u300d\u81ea\u884c\u57f7\u884c");
-            AppendLog(ex.Message);
+            _installationStatus = $"無法安裝工具。{ex.Message}";
+        }
+        finally
+        {
+            _toolInstallation = null;
+            RefreshToolSetup();
+            RenderShell();
         }
     }
 
@@ -7356,6 +7336,7 @@ public sealed partial class MainWindow : Window
         public string Url { get; }
         public string Format { get; }
         public string Quality { get; }
+        public string? PlaylistTemplate { get; init; }
         public DownloadState State { get; private set; } = DownloadState.Queued;
         public double Progress { get; private set; }
         public string? OutputPath

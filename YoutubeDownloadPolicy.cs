@@ -77,9 +77,11 @@ internal static class YoutubeDownloadPolicy
         }
 
         var host = uri.Host;
-        return host.Contains("youtube.com", StringComparison.OrdinalIgnoreCase)
+        return host.Equals("youtube.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".youtube.com", StringComparison.OrdinalIgnoreCase)
             || host.Equals("youtu.be", StringComparison.OrdinalIgnoreCase)
-            || host.Contains("youtube-nocookie.com", StringComparison.OrdinalIgnoreCase);
+            || host.Equals("youtube-nocookie.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".youtube-nocookie.com", StringComparison.OrdinalIgnoreCase);
     }
 
     public static int ParseMaxHeight(string? mp4Quality)

@@ -1,4 +1,4 @@
-# YoutubeOrBilibiliMP3Converter v1.5.15
+# YoutubeOrBilibiliMP3Converter v1.5.16
 
 Avalonia 桌面應用：將 **YouTube** 或 **Bilibili** 影片網址轉換成 **MP4 / MP3**（本機使用 `yt-dlp` + `ffmpeg`）。
 
@@ -9,6 +9,9 @@ Avalonia 桌面應用：將 **YouTube** 或 **Bilibili** 影片網址轉換成 *
 ## 功能
 
 - 可連續貼上多個 YouTube / Bilibili 連結，以空格或換行分隔，或用「貼上」分次追加。按「查看格式」後選一次 MP4 或 MP3，即依輸入順序處理。
+- 貼上 YouTube 播放清單或 Bilibili 合集、系列連結，按「查看播放清單」。影片預設全選，可取消勾選，再按「選擇格式」。每支影片各存一個檔案，檔名前會加上清單編號。
+- 貼上 Bilibili 空間的「合集和系列」網址（網址格式為 space.bilibili.com/使用者編號/lists），可先勾選一份或多份清單，再按「查看影片」。多份清單中的相同影片連結只會處理一次。
+- YouTube 單支影片網址若帶有清單參數，預設只轉該支影片。可在「設定」勾選「YouTube 影片網址含清單時，也列出整份播放清單」。
 - 在「設定」以關鍵字搜尋 YouTube 與 Bilibili，點選結果即可查看可用格式。點選最近使用的關鍵字可再次搜尋。
 - 解析網址：顯示標題、時長、觀看次數、上傳日期
 - 輸出格式：MP4（480P / 720P / 1080P / 4K）或 MP3
@@ -41,7 +44,7 @@ macOS 版未經 Apple 公證，第一次開啟若被擋，請在 App 上按右�
 
 程式啟動時若偵測到缺少工具，首頁會顯示「還差轉檔工具」提示：
 
-- **一鍵安裝**：macOS 會開啟「終端機」自動安裝（沒有 Homebrew 時會先安裝 Homebrew）；Windows 會以系統管理員身分開啟 PowerShell 執行 winget。
+- **一鍵安裝**：已安裝 Homebrew 的 Mac 或具備 WinGet 的 Windows 可直接在 App 內安裝，進度及錯誤會顯示在首頁。尚未安裝 Homebrew 的 Mac 可使用「複製指令」手動安裝。
 - **複製指令**：想自己操作時，複製後貼到終端機執行。
 - **重新檢查**：安裝完成後回到程式即會自動偵測，不需重啟。
 

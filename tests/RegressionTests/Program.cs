@@ -92,6 +92,8 @@ try
     AssertFalse(YoutubeDownloadPolicy.IsYouTubeUrl("https://www.bilibili.com/video/BV1xx411c7mD"),
         "Bilibili URLs are not YouTube");
 
+    await PlaylistTests.RunAsync();
+
     string[] batchUrls = [
         "https://www.youtube.com/watch?v=iCSJzOwJA18",
         "https://www.youtube.com/watch?v=cevOKkYWqHU",
@@ -203,7 +205,7 @@ try
         "macOS without Homebrew must install Homebrew first");
     AssertEqual("winget install yt-dlp.yt-dlp Gyan.FFmpeg", ToolSetupGuide.GetInstallCommand("windows", hasHomebrew: false),
         "Windows guide matches the README winget command");
-    AssertTrue(ToolSetupGuide.SupportsOneClickInstall("osx") && ToolSetupGuide.SupportsOneClickInstall("windows"),
+    AssertTrue(ToolSetupGuide.SupportsOneClickInstall("osx") == ToolSetupGuide.HasHomebrew() && ToolSetupGuide.SupportsOneClickInstall("windows"),
         "macOS and Windows offer one-click install");
     AssertFalse(ToolSetupGuide.SupportsOneClickInstall("linux"),
         "Linux only shows a copyable command");
@@ -211,11 +213,15 @@ try
     {
         AssertTrue(ToolSetupGuide.GetSteps(os, hasHomebrew: false).Length > 0, $"{os} install guide needs steps");
     }
-    var macScript = ToolSetupGuide.BuildMacInstallScript();
-    AssertTrue(macScript.StartsWith("#!/bin/zsh", StringComparison.Ordinal),
-        "macOS installer script must be runnable by Terminal");
-    AssertTrue(macScript.Contains("brew install yt-dlp ffmpeg", StringComparison.Ordinal),
-        "macOS installer script installs both tools");
+    foreach (var os in new[] { "osx", "windows" })
+    {
+        var installer = ToolSetupGuide.CreateInstaller(os);
+        AssertTrue(installer.CreateNoWindow && !installer.UseShellExecute
+            && installer.RedirectStandardOutput && installer.RedirectStandardError,
+            "Installation must run inside the GUI");
+        AssertEqual(os == "osx" ? "brew" : "winget.exe", Path.GetFileName(installer.FileName),
+            "Launch the package manager directly");
+    }
 
     var winget = YtDlpUpdater.CreateCommand("windows", @"C:\Users\Test\AppData\Local\Microsoft\WinGet\Links\yt-dlp.exe");
     AssertEqual("winget.exe", winget.FileName, "WinGet installations update through WinGet");
