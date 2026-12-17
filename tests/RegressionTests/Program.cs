@@ -431,6 +431,27 @@ try
     AssertFalse(throttled.Contains("正在轉換", StringComparison.Ordinal),
         "A 567 failure does not repeat the progress status");
 
+    var broken = new DownloadAttempt();
+    broken.Record(DownloadAttempt.TitlePrefix + "第二首");
+    broken.Record("ERROR: Postprocessing: unable to obtain file audio codec with ffprobe");
+    var conversion = broken.Failure("清單第 02 項", "原始名稱", "https://example.com/b", "MP3", 1);
+    AssertEqual("清單第 02 項 · MP3　第二首", conversion.Heading, "Match the playlist number and real title");
+    AssertTrue(conversion.Reason.Contains("無法讀取音訊"), "Report the conversion error for this track");
+    var unavailable = new DownloadAttempt();
+    unavailable.Record("ERROR: HTTP Error 404: Not Found");
+    var missing = unavailable.Failure("第 3 筆", "https://example.com/c", "https://example.com/c", "MP4", 1);
+    AssertEqual("第 3 筆 · MP4", missing.Heading, "No duplicate URLs when the title is missing");
+    AssertEqual("https://example.com/c", missing.Url, "The missing video's URL remains available");
+    AssertTrue(missing.Reason.Contains("404") && !missing.Reason.Contains("音訊"), "Keep each video's own error");
+    var retry = new DownloadAttempt(broken.Title);
+    var bareRetry = retry.Failure("第 1 筆", "", "https://example.com/b", "MP3", 7);
+    AssertTrue(bareRetry.Reason.Contains("結束碼 7") && bareRetry.Title == "第二首",
+        "A silent retry keeps the title without leaking an older attempt's error");
+    unavailable.Record(http403);
+    AssertTrue(unavailable.Failure("第 3 筆", "", "", "MP4", 1).OfferUpdate && !conversion.OfferUpdate,
+        "Update hints are scoped to the affected item");
+    Console.WriteLine("PASS: item-specific link, title, playlist number, failure reason and retry");
+
     var bare = DownloadFailureText.Summarize("正在轉換 1/1...", "轉換失敗，結束碼 1");
     AssertTrue(bare.Contains("結束碼 1", StringComparison.Ordinal),
         "A bare exit code is still reported");

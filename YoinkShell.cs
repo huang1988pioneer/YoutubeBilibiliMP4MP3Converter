@@ -93,7 +93,7 @@ public sealed partial class MainWindow
     private bool _shellRecallSilent;
     private string? _shellBatchPosition;
     private string? _shellBatchSummary;
-    private string[] _failedPlaylistUrls = [];
+    private readonly List<DownloadFailure> _shellFailures = [];
     private bool _shellCancelRequested;
     private bool _shellProcessing;
     private bool _shellSearching;
@@ -556,6 +556,16 @@ public sealed partial class MainWindow
     private void BuildVideoFormatHeader(StackPanel page, ShellPalette palette)
     {
         var info = _parsedInfo;
+        if (info == null)
+        {
+            page.Children.Add(Eyebrow($"為 {GetInputUrls().Length} 個連結選擇格式", palette));
+            page.Children.Add(new TextBlock
+            {
+                Text = "無法預覽第一個連結。選好格式後會逐筆嘗試下載，並列出失敗項目。",
+                Foreground = palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
         var preview = BuildPreviewImage(palette);
         if (preview is not null)
         {
@@ -812,22 +822,88 @@ public sealed partial class MainWindow
         };
         metaRow.Children.Add(_shellProgressMeta);
         body.Children.Add(metaRow);
+        if (_shellFailures.Count > 0)
+        {
+            var last = _shellFailures[^1];
+            body.Children.Add(new TextBlock
+            {
+                Text = $"已有 {_shellFailures.Count} 筆失敗，最近一筆為 {last.Heading}\n{last.Url}",
+                Foreground = palette.Warn, TextWrapping = TextWrapping.Wrap, FontSize = 14
+            });
+        }
         page.Children.Add(SurfaceCard(palette, body));
+    }
+
+    private static void AddFailureRows(StackPanel body, ShellPalette palette, IEnumerable<DownloadFailure> failures)
+    {
+        foreach (var failure in failures)
+        {
+            var row = new StackPanel { Spacing = 5 };
+            row.Children.Add(new SelectableTextBlock
+            {
+                Text = failure.Heading, Foreground = palette.Primary, FontSize = 16,
+                FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
+            });
+            row.Children.Add(new SelectableTextBlock
+            {
+                Text = failure.Url, Foreground = palette.Gray, FontSize = 13, TextWrapping = TextWrapping.Wrap
+            });
+            row.Children.Add(new SelectableTextBlock
+            {
+                Text = failure.Reason, Foreground = palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap
+            });
+            body.Children.Add(new Border
+            {
+                BorderBrush = palette.Warn, BorderThickness = new Thickness(3, 0, 0, 0),
+                Background = palette.Background, Padding = new Thickness(14, 10), Child = row
+            });
+        }
+    }
+
+    private void AddFailureReport(StackPanel body, ShellPalette palette)
+    {
+        if (_shellFailures.Count == 0)
+            return;
+
+        if (_shellBatchSummary != null)
+        {
+            var header = new WrapPanel { ItemSpacing = 12, LineSpacing = 6 };
+            header.Children.Add(SectionLabel("失敗項目", palette));
+            if (_playlist is { } playlist)
+            {
+                header.Children.Add(GhostButton(palette, "只勾選失敗的影片", () =>
+                {
+                    playlist.SelectFailed(_shellFailures.Select(f => f.Url).ToHashSet(StringComparer.Ordinal));
+                    BackToPlaylist(playlist);
+                }));
+            }
+            else
+            {
+                header.Children.Add(GhostButton(palette, "只保留失敗的連結", () =>
+                {
+                    _shellDraft = string.Join(Environment.NewLine, _shellFailures.Select(f => f.Url));
+                    ShowInput(clear: false);
+                }));
+            }
+            body.Children.Add(header);
+        }
+        AddFailureRows(body, palette, _shellFailures);
     }
 
     private void BuildDone(StackPanel page, ShellPalette palette)
     {
+        var partial = _shellFailures.Count > 0;
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(new Border
         {
             Width = 44,
             Height = 44,
             CornerRadius = new CornerRadius(22),
-            Background = palette.Accent,
+            Background = partial ? palette.Warn : palette.Accent,
             HorizontalAlignment = HorizontalAlignment.Left,
             Child = new TextBlock
             {
-                Text = "✓",
+                Text = partial ? "!" : "✓",
                 Foreground = palette.ButtonText,
                 FontSize = 20,
                 FontWeight = FontWeight.Bold,
@@ -859,27 +935,7 @@ public sealed partial class MainWindow
         };
         body.Children.Add(pathText);
 
-        var summary = _statusText.Text?.Trim();
-        if (_shellBatchSummary is null && !string.IsNullOrEmpty(summary))
-        {
-            body.Children.Add(new TextBlock
-            {
-                Text = summary,
-                Foreground = palette.Gray,
-                FontSize = 13,
-                TextWrapping = TextWrapping.Wrap
-            });
-        }
-
-        if (_playlist != null && _failedPlaylistUrls.Length > 0)
-        {
-            var failed = _failedPlaylistUrls.ToHashSet(StringComparer.Ordinal);
-            body.Children.Add(GhostButton(palette, "只勾選失敗的影片", () =>
-            {
-                _playlist.SelectFailed(failed);
-                BackToPlaylist(_playlist);
-            }));
-        }
+        AddFailureReport(body, palette);
         var actions = new WrapPanel { ItemSpacing = 10, LineSpacing = 8, Margin = new Thickness(0, 10, 0, 0) };
         actions.Children.Add(PrimaryButton(palette, _shellBatchSummary is null ? "開啟檔案" : "開啟輸出資料夾", OpenFinishedFile));
         actions.Children.Add(GhostButton(palette, "再轉一支", () => ShowInput(clear: true)));
@@ -900,6 +956,7 @@ public sealed partial class MainWindow
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap
         });
+        AddFailureReport(body, palette);
         if (_offerYtDlpUpdate)
         {
             if (_ytDlpUpdateResult is { Success: false } failure)
@@ -993,7 +1050,13 @@ public sealed partial class MainWindow
             Margin = new Thickness(0, 4, 0, 8)
         });
         var files = _downloadItems.Where(item => item.State == DownloadState.Completed).Reverse().ToList();
-        if (files.Count == 0 && _shellUrlHistory.Count == 0)
+        var failures = _downloadItems.Select(item => item.Failure).OfType<DownloadFailure>().Reverse().ToList();
+        if (failures.Count > 0)
+        {
+            body.Children.Add(SectionLabel("失敗項目", palette));
+            AddFailureRows(body, palette, failures);
+        }
+        if (files.Count == 0 && failures.Count == 0 && _shellUrlHistory.Count == 0)
         {
             body.Children.Add(CenterText("還沒有紀錄。", palette.Gray, 14, FontWeight.Normal));
         }
@@ -1404,6 +1467,8 @@ public sealed partial class MainWindow
         _shellWarning = null;
         _offerYtDlpUpdate = false;
         _ytDlpUpdateResult = null;
+        _shellFailures.Clear();
+        _shellBatchSummary = null;
         _urlBox.Text = string.Join(Environment.NewLine, urls);
         _formatChoices = [];
         _playlist = null;
@@ -1429,8 +1494,7 @@ public sealed partial class MainWindow
                 return;
             }
 
-            _shellError = ex.Message;
-            _shellPhase = ShellPhase.Error;
+            ReportParseError("第 1 筆", null, urls[0], ex.Message);
             RenderShell();
             return;
         }
@@ -1440,10 +1504,12 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (_parsedInfo is null)
+        // A failed preview of the first URL must not hide the result of every other URL.
+        var batch = urls.Length > 1 && !urls.Any(IsYouTubeChannelUrl);
+        if (_parsedInfo is null && !batch)
         {
-            _shellError = FirstNonEmpty(_parseErrorText.Text, _statusText.Text, "無法讀取這個連結。");
-            _shellPhase = ShellPhase.Error;
+            ReportParseError("第 1 筆", null, urls[0],
+                FirstNonEmpty(_parseErrorText.Text, _statusText.Text, "無法讀取這個連結。"));
         }
         else
         {
@@ -1453,7 +1519,7 @@ public sealed partial class MainWindow
                 _formatChoices = FormatChoiceBuilder.Fallback();
             }
 
-            if (!_parsedInfo.IsChannel &&
+            if (_parsedInfo?.IsChannel != true &&
                 FormatChoiceBuilder.PresetChoice(preset, urls.Length == 1 ? _formatChoices : null) is { } choice)
             {
                 await DownloadChoiceAsync(choice);
@@ -1466,6 +1532,15 @@ public sealed partial class MainWindow
         }
 
         RenderShell();
+    }
+
+    private void ReportParseError(string number, string? title, string url, string reason)
+    {
+        _shellFailures.Clear();
+        _shellBatchSummary = null;
+        _shellFailures.Add(new(number, title, url, "解析", reason));
+        _shellError = "無法讀取連結";
+        _shellPhase = ShellPhase.Error;
     }
 
     private Task DownloadCurrentChoiceAsync() =>
@@ -1485,7 +1560,7 @@ public sealed partial class MainWindow
         _shellCancelRequested = false;
         _shellBatchPosition = null;
         _shellBatchSummary = null;
-        _failedPlaylistUrls = [];
+        _shellFailures.Clear();
         if (choice.Kind == "audio")
         {
             SetOutputFormat("MP3");
@@ -1525,29 +1600,23 @@ public sealed partial class MainWindow
         if (items.Count > 1)
         {
             _shellBatchSummary = $"已完成 {completed} / {items.Count} 支影片";
-            if (completed < items.Count)
-            {
-                _shellBatchSummary += $"，{items.Count - completed} 支失敗";
-                if (_playlist != null)
-                    _failedPlaylistUrls = items.Where(entry => entry.State == DownloadState.Failed)
-                        .Select(entry => entry.Url).ToArray();
-            }
+            if (_shellFailures.Count > 0)
+                _shellBatchSummary += $"，{_shellFailures.Count} 支失敗";
         }
         if (completed > 0)
         {
             _shellDonePath = items.Count > 1 || string.IsNullOrWhiteSpace(item.OutputPath) ? _outputBox.Text : item.OutputPath;
             _shellPhase = ShellPhase.Done;
         }
-        else if (item?.State == DownloadState.Cancelled)
+        else if (_shellFailures.Count == 0 && item.State == DownloadState.Cancelled)
         {
             ShowInput(clear: false);
             return;
         }
         else
         {
-            var log = RecentLogTail();
-            _offerYtDlpUpdate = DownloadFailureText.ShouldOfferYtDlpUpdate(log);
-            _shellError = DownloadFailureText.Summarize(_statusText.Text, log);
+            _offerYtDlpUpdate = _shellFailures.Any(failure => failure.OfferUpdate);
+            _shellError = _shellBatchSummary ?? "下載或轉換失敗";
             _shellPhase = ShellPhase.Error;
         }
 
@@ -1682,6 +1751,7 @@ public sealed partial class MainWindow
         }
 
         _shellError = null;
+        _shellFailures.Clear();
         _playlist = null;
         _shellPhase = ShellPhase.Input;
         RenderShell();
@@ -2045,29 +2115,6 @@ public sealed partial class MainWindow
             FontWeight = FontWeight.SemiBold
         }
     };
-
-    private string? RecentLogTail()
-    {
-        var text = _logText.Text;
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return null;
-        }
-
-        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var start = 0;
-        for (var index = 0; index < lines.Length; index++)
-        {
-            if (lines[index].StartsWith("[", StringComparison.Ordinal) && lines[index].Contains("] http", StringComparison.Ordinal))
-            {
-                start = index;
-            }
-        }
-
-        var slice = lines[start..];
-        var take = slice.Length <= 40 ? slice : slice[^40..];
-        return string.Join('\n', take);
-    }
 
     private void NotifyShellProgress(double percent, string speed)
     {

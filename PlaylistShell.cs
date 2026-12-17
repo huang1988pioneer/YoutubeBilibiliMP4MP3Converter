@@ -18,6 +18,9 @@ public sealed partial class MainWindow
         _parseCancellation = cancellation;
         var token = cancellation.Token;
         _parsedInfo = null;
+        _shellFailures.Clear();
+        _shellBatchSummary = null;
+        var currentIndex = 0;
         _shellPhase = ShellPhase.Probing;
         _playlistStatus = "正在讀取播放清單…";
         RenderShell();
@@ -28,6 +31,7 @@ public sealed partial class MainWindow
             var groups = new List<PlaylistGroup>();
             for (var i = 0; i < inputs.Length; i++)
             {
+                currentIndex = i;
                 var item = inputs[i];
                 var source = sources[i];
                 if (source == null || source.IsDirectory != choosingLists)
@@ -61,14 +65,17 @@ public sealed partial class MainWindow
                 return;
 
             AppendLog(ex.Message);
-            _shellError = ex switch
+            var reason = ex switch
             {
                 OperationCanceledException => "讀取播放清單逾時，請確認網路後重試。",
                 InvalidDataException => ex.Message,
                 HttpRequestException => $"無法連線至 Bilibili，請稍後再試。{ex.Message}",
                 _ => "無法讀取播放清單，請確認連結和存取權限後再試。"
             };
-            _shellPhase = ShellPhase.Error;
+            var failed = inputs[currentIndex];
+            var number = parent?.Rows.FirstOrDefault(row => row.Item.Url == failed.Url)?.Number;
+            ReportParseError(number == null ? $"第 {currentIndex + 1} 筆" : $"清單第 {number} 項",
+                failed.Title, failed.Url, reason);
         }
         finally
         {

@@ -4895,6 +4895,7 @@ public sealed partial class MainWindow : Window
                     || UrlsLikelySameVideo(_parsedInfo.WebpageUrl, url))
                     ? _parsedInfo.Title : url;
 
+            var position = row == null ? $"第 {i + 1} 筆" : $"清單第 {row.Number} 項";
             var existing = _downloadItems.FirstOrDefault(i =>
                 string.Equals(i.Url, url, StringComparison.Ordinal)
                 && i.PlaylistTemplate == row?.OutputTemplate
@@ -4909,12 +4910,14 @@ public sealed partial class MainWindow : Window
                 }
 
                 existing.ResetForRetry();
+                existing.Position = position;
                 pending.Add(existing);
                 continue;
             }
 
             var item = new DownloadItemView(title, url, _outputFormat, _mp4Quality)
             {
+                Position = position,
                 PlaylistTemplate = row?.OutputTemplate
             };
             item.OnRemove = () =>
@@ -4988,95 +4991,42 @@ public sealed partial class MainWindow : Window
                 AppendLog("");
                 AppendLog($"[{index + 1}/{pending.Count}] {item.Url}");
 
-                using var audio = item.Format == "MP3" ? new Mp3Staging() : null;
-                // Phase 1: media first (never blocked by subtitle rate-limits).
-                var code = await RunYtDlpAsync(
-                    ytDlpPath,
-                    ffmpegPath,
-                    ffprobePath,
-                    item.Url,
-                    audio?.Folder ?? outputPath,
-                    item.Format,
-                    item.Quality,
-                    includeSubtitles: false,
-                    _conversionTokenSource.Token,
-                    item);
-
-                if (code == 0 && audio != null)
+                try
                 {
-                    _lastMediaOutputPath = null;
-                    foreach (var source in audio.CompletedFiles())
+                    var code = await DownloadMediaAsync(item, ytDlpPath, ffmpegPath, ffprobePath,
+                        outputPath, _conversionTokenSource.Token);
+                    _conversionTokenSource.Token.ThrowIfCancellationRequested();
+                    if (code != 0)
                     {
-                        var clean = await SanitizeMp3ForPlaybackAsync(ffmpegPath, source) ?? source;
-                        _lastMediaOutputPath = Mp3Staging.Publish(clean, outputPath, _includeSubtitles);
-                    }
-                    if (_lastMediaOutputPath == null)
-                    {
-                        AppendLog("未產生 MP3 音訊檔，請檢查片源與轉檔工具。");
-                        code = 1;
+                        RecordFailure(item, code);
+                        continue;
                     }
                 }
-
-                if (code == 0 && _includeSubtitles)
+                catch (OperationCanceledException) when (_conversionTokenSource.IsCancellationRequested)
                 {
-                    AppendLog("\u5b57\u5e55: \u5f71\u97f3\u5b8c\u6210\uff0c\u958b\u59cb\u53e6\u884c\u4e0b\u8f09\u5b57\u5e55\uff08\u5931\u6557\u4e0d\u5f71\u97ff\u5f71\u97f3\uff09...");
-                    await RunSubtitleDownloadAsync(
-                        ytDlpPath,
-                        ffmpegPath,
-                        ffprobePath,
-                        item.Url,
-                        outputPath,
-                        item.Format,
-                        _conversionTokenSource.Token,
-                        item);
-
-                    // Run pairing/embed off the UI thread so ffmpeg WaitForExit cannot freeze the window.
-                    var mediaHint = _lastMediaOutputPath;
-                    var format = item.Format;
-                    await Task.Run(
-                        () => PairSubtitlesWithMedia(outputPath, mediaHint, format, ffmpegPath),
-                        _conversionTokenSource.Token);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _conversionTokenSource.Token.ThrowIfCancellationRequested();
+                    RecordFailure(item, -1, ex.Message);
+                    continue;
+                }
+                finally
+                {
+                    item.Attempt = null;
+                    FlushLogToUi(force: true);
                 }
 
-                // Flush any buffered log lines after each item.
-                FlushLogToUi(force: true);
-
-                if (code == 0)
-                {
-                    successCount++;
-                    var finalPath = ResolveMediaPath(outputPath, _lastMediaOutputPath, item.Format);
-                    item.OutputPath = finalPath;
-                    item.SetState(DownloadState.Completed);
-                    item.SetProgress(100, "\u5b8c\u6210");
-                    if (!string.IsNullOrWhiteSpace(finalPath))
-                    {
-                        AppendLog($"\u8f38\u51fa\u6a94\u6848: {finalPath}");
-                    }
-                    else
-                    {
-                        AppendLog("\u8b66\u544a: \u8f49\u63db\u6210\u529f\u4f46\u627e\u4e0d\u5230\u8f38\u51fa\u6a94\uff0c\u8acb\u81ea\u8a02\u8f38\u51fa\u8cc7\u6599\u593e\u6aa2\u67e5");
-                    }
-
-                    await WarnIfDownloadedDurationIsShortAsync(
-                        ffprobePath,
-                        outputPath,
-                        item.Format,
-                        item.Url);
-                    _todayDownloads++;
-                    SaveSettingsIfPossible();
-                    UpdateFooter();
-                }
-                else if (_conversionTokenSource.IsCancellationRequested)
-                {
-                    item.SetState(DownloadState.Cancelled);
-                    item.SetProgress(item.Progress, "\u5df2\u53d6\u6d88");
-                }
-                else
-                {
-                    item.SetState(DownloadState.Failed);
-                    item.SetProgress(item.Progress, "\u5931\u6557");
-                    AppendLog($"\u8f49\u63db\u5931\u6557\uff0c\u7d50\u675f\u78bc {code}");
-                }
+                successCount++;
+                item.OutputPath = _lastMediaOutputPath;
+                item.SetState(DownloadState.Completed);
+                item.SetProgress(100, "完成");
+                AppendLog($"輸出檔案: {item.OutputPath}");
+                await WarnIfDownloadedDurationIsShortAsync(ffprobePath, outputPath, item.Format, item.Url);
+                _todayDownloads++;
+                SaveSettingsIfPossible();
+                UpdateFooter();
             }
 
             SetStatus(successCount == pending.Count
@@ -5100,7 +5050,13 @@ public sealed partial class MainWindow : Window
         finally
         {
             foreach (var item in pending.Where(item => item.State is DownloadState.Running or DownloadState.Queued))
-                item.SetState(_conversionTokenSource.IsCancellationRequested ? DownloadState.Cancelled : DownloadState.Failed);
+            {
+                if (_conversionTokenSource.IsCancellationRequested)
+                    item.SetState(DownloadState.Cancelled);
+                else
+                    RecordFailure(item, -1, item.State == DownloadState.Queued
+                        ? "批次作業中斷，這一筆尚未開始。" : "作業中斷，請重試。");
+            }
             FlushLogToUi(force: true);
             _activeDownload = null;
             _conversionTokenSource?.Dispose();
@@ -5109,6 +5065,83 @@ public sealed partial class MainWindow : Window
             RebuildDownloadList();
         }
         return pending;
+    }
+
+    private void RecordFailure(DownloadItemView item, int code, string? reason = null)
+    {
+        item.Failure = (item.Attempt ?? new DownloadAttempt()).Failure(
+            item.Position, item.Title, item.Url, item.Format, code, reason);
+        _shellFailures.Add(item.Failure);
+        item.SetState(DownloadState.Failed);
+        item.SetProgress(item.Progress, "失敗");
+        AppendLog($"{item.Failure.Heading} 失敗　{item.Failure.Reason}");
+    }
+
+    private async Task<int> DownloadMediaAsync(DownloadItemView item, string ytDlpPath, string ffmpegPath,
+        string ffprobePath, string outputPath, CancellationToken token)
+    {
+        using var audio = item.Format == "MP3" ? new Mp3Staging() : null;
+        // Phase 1: media first (never blocked by subtitle rate-limits).
+        var code = await RunYtDlpAsync(
+            ytDlpPath,
+            ffmpegPath,
+            ffprobePath,
+            item.Url,
+            audio?.Folder ?? outputPath,
+            item.Format,
+            item.Quality,
+            includeSubtitles: false,
+            token,
+            item);
+
+        if (code == 0 && audio != null)
+        {
+            _lastMediaOutputPath = null;
+            foreach (var source in audio.CompletedFiles())
+            {
+                var clean = await SanitizeMp3ForPlaybackAsync(ffmpegPath, source) ?? source;
+                _lastMediaOutputPath = Mp3Staging.Publish(clean, outputPath, _includeSubtitles);
+            }
+            if (_lastMediaOutputPath == null)
+                throw new IOException("未產生 MP3 音訊檔，請檢查片源與轉檔工具。");
+        }
+
+        // Never let an unrelated file in the output folder count as this video's result.
+        if (code == 0 && !File.Exists(_lastMediaOutputPath))
+            throw new IOException($"沒有找到這支影片的 {item.Format} 輸出檔，請檢查輸出資料夾。");
+
+        if (code == 0 && _includeSubtitles)
+        {
+            var mediaHint = _lastMediaOutputPath;
+            try
+            {
+                AppendLog("\u5b57\u5e55: \u5f71\u97f3\u5b8c\u6210\uff0c\u958b\u59cb\u53e6\u884c\u4e0b\u8f09\u5b57\u5e55\uff08\u5931\u6557\u4e0d\u5f71\u97ff\u5f71\u97f3\uff09...");
+                await RunSubtitleDownloadAsync(
+                    ytDlpPath,
+                    ffmpegPath,
+                    ffprobePath,
+                    item.Url,
+                    outputPath,
+                    item.Format,
+                    token,
+                    item);
+
+                // Run pairing/embed off the UI thread so ffmpeg WaitForExit cannot freeze the window.
+                var format = item.Format;
+                await Task.Run(
+                    () => PairSubtitlesWithMedia(outputPath, mediaHint, format, ffmpegPath),
+                    token);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                AppendLog($"字幕處理失敗，已保留影音檔。{ex.Message}");
+            }
+            finally
+            {
+                _lastMediaOutputPath = mediaHint;
+            }
+        }
+        return code;
     }
 
     private async Task<int> RunYtDlpAsync(
@@ -5121,14 +5154,13 @@ public sealed partial class MainWindow : Window
         string mp4Quality,
         bool includeSubtitles,
         CancellationToken token,
-        DownloadItemView? item)
+        DownloadItemView item)
     {
         _lastRunForbidden = false;
         ResetBrowserCookieState();
         var needsAccount = VideoNeedsAccount(url);
         FlushLogToUi(force: true);
         var startedUtc = DateTime.UtcNow;
-        var logAtStart = _logText.Text?.Length ?? 0;
         var firstAttempt = await RunYtDlpAttemptAsync(
             ytDlpPath,
             ffmpegPath,
@@ -5150,7 +5182,7 @@ public sealed partial class MainWindow : Window
 
         if (!needsAccount
             && !firstAttempt.UsedAutomaticBrowserCookies
-            && VideoAccess.LooksLikeAccountRequired(LogSince(logAtStart)))
+            && VideoAccess.LooksLikeAccountRequired(item.Attempt?.Log))
         {
             needsAccount = true;
             AppendLog("偵測到會員或付費限制，改用瀏覽器 Cookies 再下載。");
@@ -5185,7 +5217,7 @@ public sealed partial class MainWindow : Window
             while (TryAdvanceBrowserCookies())
             {
                 AppendLog("\u700f\u89bd\u5668 Cookies \u7121\u6cd5\u7528\u65bc\u4e0b\u8f09\uff0c\u6539\u7528\u5176\u4ed6\u700f\u89bd\u5668\u91cd\u8a66\u3002");
-                item?.SetProgress(0, "\u6539\u7528\u5176\u4ed6\u700f\u89bd\u5668 Cookies");
+                item.SetProgress(0, "\u6539\u7528\u5176\u4ed6\u700f\u89bd\u5668 Cookies");
                 _lastRunForbidden = false;
                 firstAttempt = await RunYtDlpAttemptAsync(
                     ytDlpPath,
@@ -5212,7 +5244,7 @@ public sealed partial class MainWindow : Window
 
             _automaticBrowserCookiesUnavailable = true;
             AppendLog("\u700f\u89bd\u5668 Cookies \u7121\u6cd5\u7528\u65bc\u4e0b\u8f09\uff0c\u6539\u7528\u4e0d\u767b\u5165\u6a21\u5f0f\u91cd\u8a66\u3002");
-            item?.SetProgress(0, "\u6539\u7528\u516c\u958b\u6a21\u5f0f\u91cd\u8a66");
+            item.SetProgress(0, "\u6539\u7528\u516c\u958b\u6a21\u5f0f\u91cd\u8a66");
             _lastRunForbidden = false;
             firstAttempt = await RunYtDlpAttemptAsync(
                 ytDlpPath,
@@ -5241,7 +5273,7 @@ public sealed partial class MainWindow : Window
         if (YoutubeDownloadPolicy.IsYouTubeUrl(url) && _lastRunForbidden)
         {
             AppendLog(YoutubeDownloadPolicy.ForbiddenRetryHint());
-            item?.SetProgress(0, "\u76f8\u5bb9\u6a21\u5f0f\u91cd\u8a66");
+            item.SetProgress(0, "\u76f8\u5bb9\u6a21\u5f0f\u91cd\u8a66");
             _lastRunForbidden = false;
             var fallback = await RunYtDlpAttemptAsync(
                 ytDlpPath,
@@ -5273,7 +5305,7 @@ public sealed partial class MainWindow : Window
         if (firstAttempt.ExitCode != 0
             && outputFormat == "MP4"
             && YoutubeDownloadPolicy.IsBilibiliUrl(url)
-            && YoutubeDownloadPolicy.LooksLikeCdnThrottle(LogSince(logAtStart))
+            && YoutubeDownloadPolicy.LooksLikeCdnThrottle(item.Attempt?.Log)
             && await TryMuxPartialBilibiliDownloadAsync(
                 ytDlpPath, ffmpegPath, ffprobePath, url, outputPath, startedUtc, token, item))
         {
@@ -5377,6 +5409,7 @@ public sealed partial class MainWindow : Window
                 return false;
             }
 
+            _lastMediaOutputPath = target;
             AppendLog($"已補上音軌並合併：{IoPath.GetFileName(target)}");
             AppendLog($"原始影像檔 {IoPath.GetFileName(videoOnly)} 保留著，確認新檔可播放後可以刪掉。");
             SetStatus("已補上音軌，下載完成");
@@ -5455,13 +5488,6 @@ public sealed partial class MainWindow : Window
         return candidate;
     }
 
-    private string LogSince(int mark)
-    {
-        FlushLogToUi(force: true);
-        var text = _logText.Text ?? "";
-        return text.Length <= mark ? "" : text[mark..];
-    }
-
     private bool VideoNeedsAccount(string url)
     {
         if (_parsedInfo is null || !VideoAccess.RequiresAccount(_parsedInfo.Access))
@@ -5483,12 +5509,14 @@ public sealed partial class MainWindow : Window
         string mp4Quality,
         bool includeSubtitles,
         CancellationToken token,
-        DownloadItemView? item,
+        DownloadItemView item,
         bool allowAutomaticBrowserCookies,
         bool youtubeFallback = false,
         bool allowAutomaticForAnySite = false)
     {
         var startInfo = CreateYtDlpStartInfo(ytDlpPath, ffmpegPath, ffprobePath);
+        item.Attempt = new DownloadAttempt(item.Attempt?.Title);
+        _lastMediaOutputPath = null;
         AddOutputFormatArguments(startInfo, outputFormat, mp4Quality, youtubeFallback);
         startInfo.ArgumentList.Add("--encoding");
         startInfo.ArgumentList.Add("utf-8");
@@ -5511,17 +5539,17 @@ public sealed partial class MainWindow : Window
             YoutubeDownloadPolicy.ConcurrentFragments(url).ToString(CultureInfo.InvariantCulture));
         // The picker already expanded each selected row. Keep the media and subtitle
         // passes scoped to that video, even if the watch-page preference is on.
-        var expand = _downloadPlaylist && item?.PlaylistTemplate == null;
+        var expand = _downloadPlaylist && item.PlaylistTemplate == null;
         startInfo.ArgumentList.Add(expand ? "--yes-playlist" : "--no-playlist");
-        if (item?.PlaylistTemplate != null)
-        {
-            // An already downloaded video may not produce the usual destination log.
-            startInfo.ArgumentList.Add("--print");
-            startInfo.ArgumentList.Add("after_move:Destination: %(filepath)s");
-            startInfo.ArgumentList.Add("--no-simulate");
-            startInfo.ArgumentList.Add("--no-quiet");
-            startInfo.ArgumentList.Add("--progress");
-        }
+        // The first link is probed separately. For later links, get the title as soon
+        // as yt-dlp knows it, even if the download or conversion subsequently fails.
+        startInfo.ArgumentList.Add("--print");
+        startInfo.ArgumentList.Add("before_dl:" + DownloadAttempt.TitlePrefix + "%(title)s");
+        startInfo.ArgumentList.Add("--print");
+        startInfo.ArgumentList.Add("after_move:Destination: %(filepath)s");
+        startInfo.ArgumentList.Add("--no-simulate");
+        startInfo.ArgumentList.Add("--no-quiet");
+        startInfo.ArgumentList.Add("--progress");
 
         // Subtitles are handled in a separate pass so HTTP 429 on captions cannot abort media.
         if (includeSubtitles)
@@ -6647,6 +6675,11 @@ public sealed partial class MainWindow : Window
         }
 
         var line = DecodeProcessText(bytes.ToArray());
+        if (line.StartsWith(DownloadAttempt.TitlePrefix, StringComparison.Ordinal))
+        {
+            item?.Attempt?.Record(line);
+            return;
+        }
         TryCaptureMediaPath(line);
 
         // Progress lines fire many times per second — update bar only, do not flood the log.
@@ -6662,6 +6695,7 @@ public sealed partial class MainWindow : Window
             NotifyShellProcessing();
         }
 
+        item?.Attempt?.Record(line);
         AppendLog(line);
         TryUpdateProgress(line, item);
 
@@ -7100,15 +7134,18 @@ public sealed partial class MainWindow : Window
         }, DispatcherPriority.Background);
     }
 
-    private void SetStatus(string text) =>
-        Dispatcher.UIThread.Post(() =>
+    private void SetStatus(string text)
+    {
+        // Immediate validation failures can return before a posted UI update runs.
+        if (!Dispatcher.UIThread.CheckAccess())
         {
-            _statusText.Text = text;
-            if (_shellStatusLine is not null)
-            {
-                _shellStatusLine.Text = text;
-            }
-        }, DispatcherPriority.Normal);
+            Dispatcher.UIThread.Post(() => SetStatus(text), DispatcherPriority.Normal);
+            return;
+        }
+        _statusText.Text = text;
+        if (_shellStatusLine is not null)
+            _shellStatusLine.Text = text;
+    }
 
     private void AppendLog(string? line)
     {
@@ -7353,6 +7390,9 @@ public sealed partial class MainWindow : Window
         public string Format { get; }
         public string Quality { get; }
         public string? PlaylistTemplate { get; init; }
+        public string Position { get; set; } = "";
+        public DownloadAttempt? Attempt { get; set; }
+        public DownloadFailure? Failure { get; set; }
         public DownloadState State { get; private set; } = DownloadState.Queued;
         public double Progress { get; private set; }
         public string? OutputPath
@@ -7558,6 +7598,7 @@ public sealed partial class MainWindow : Window
 
         public void ResetForRetry()
         {
+            Failure = null;
             OutputPath = null;
             SetProgress(0, "\u7b49\u5f85\u4e2d");
             SetState(DownloadState.Queued);

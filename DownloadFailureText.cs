@@ -37,6 +37,14 @@ internal static class DownloadFailureText
 
         if (!string.IsNullOrWhiteSpace(useful))
         {
+            if (useful.Contains("HTTP Error 404", StringComparison.OrdinalIgnoreCase))
+                return "找不到影片或下載檔案（HTTP 404），請確認連結是否有效。";
+            if (useful.Contains("unable to obtain file audio codec", StringComparison.OrdinalIgnoreCase))
+                return "轉換失敗，無法讀取音訊，請確認來源檔案可正常播放。";
+            if (useful.Contains("Requested format is not available", StringComparison.OrdinalIgnoreCase))
+                return "沒有可用的指定格式，請改選其他畫質或音訊格式。";
+            if (useful.StartsWith("ERROR: Postprocessing:", StringComparison.OrdinalIgnoreCase))
+                return "轉換失敗。" + Trim(useful["ERROR: Postprocessing:".Length..].TrimStart());
             return Trim(useful);
         }
 
