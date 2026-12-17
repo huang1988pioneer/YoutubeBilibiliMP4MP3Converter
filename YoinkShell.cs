@@ -83,6 +83,7 @@ public sealed partial class MainWindow
     private readonly List<FormatCard> _formatCards = [];
     private List<FormatChoiceBuilder.Choice> _formatChoices = [];
     private readonly List<string> _shellUrlHistory = [];
+    private FormatPreset _formatPreset = FormatPreset.ChooseLater;
     private int _formatIndex;
     private int _formatHover = -1;
     private int _shellRecallIndex = -1;
@@ -346,6 +347,46 @@ public sealed partial class MainWindow
         RenderShell();
     }
 
+    private Control BuildPresetSelector(ShellPalette palette, Action changed)
+    {
+        var options = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
+        options.Children.Add(new TextBlock
+        {
+            Text = "輸出格式", FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = palette.Primary,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0)
+        });
+        foreach (var (preset, label) in new[]
+        {
+            (FormatPreset.Mp4, "MP4 最高 1080p"), (FormatPreset.Mp3, "MP3"), (FormatPreset.ChooseLater, "之後再選")
+        })
+        {
+            var option = new RadioButton
+            {
+                Content = label, GroupName = "OutputPreset", IsChecked = _formatPreset == preset,
+                FontSize = 14, Foreground = palette.Primary, VerticalAlignment = VerticalAlignment.Center,
+                Cursor = new Cursor(StandardCursorType.Hand), Padding = new Thickness(6, 0)
+            };
+            Avalonia.Automation.AutomationProperties.SetName(option, label);
+            option.IsCheckedChanged += (_, _) =>
+            {
+                if (option.IsChecked != true)
+                    return;
+                _formatPreset = preset;
+                changed();
+                _shellUrlBox?.Focus();
+            };
+            options.Children.Add(option);
+        }
+        return options;
+    }
+
+    private string SubmitLabel => _formatPreset switch
+    {
+        FormatPreset.Mp4 => "下載 MP4",
+        FormatPreset.Mp3 => "下載 MP3",
+        _ => "查看格式"
+    };
+
     private void BuildInput(StackPanel page, ShellPalette palette)
     {
         page.Children.Add(BuildInputBanner(palette));
@@ -395,8 +436,9 @@ public sealed partial class MainWindow
             submit.Content = _updatingYtDlp
                 ? "正在更新 yt-dlp…"
                 : urls.Any(url => PlaylistSource.Parse(url) != null) ? "查看播放清單"
-                : urls.Length > 0 ? $"查看格式（{urls.Length} 個連結）" : "查看格式";
+                : urls.Length > 0 ? $"{SubmitLabel}（{urls.Length} 個連結）" : SubmitLabel;
         }
+        editor.Children.Add(BuildPresetSelector(palette, UpdateCount));
         UpdateCount();
         box.TextChanged += (_, _) =>
         {
@@ -1370,6 +1412,8 @@ public sealed partial class MainWindow
             await LoadPlaylistsAsync(urls.Select(url => new PlaylistItem(url, url)).ToArray());
             return;
         }
+        // Search and history buttons promise a preview, not an immediate download.
+        var preset = _shellPhase == ShellPhase.Input ? _formatPreset : FormatPreset.ChooseLater;
         var generation = ++_probeGeneration;
         _shellPhase = ShellPhase.Probing;
         RenderShell();
@@ -1408,6 +1452,13 @@ public sealed partial class MainWindow
                 _formatChoices = FormatChoiceBuilder.Fallback();
             }
 
+            if (!_parsedInfo.IsChannel &&
+                FormatChoiceBuilder.PresetChoice(preset, urls.Length == 1 ? _formatChoices : null) is { } choice)
+            {
+                await DownloadChoiceAsync(choice);
+                return;
+            }
+
             _formatIndex = 0;
             _formatHover = -1;
             _shellPhase = ShellPhase.Picking;
@@ -1416,19 +1467,16 @@ public sealed partial class MainWindow
         RenderShell();
     }
 
-    private async Task DownloadCurrentChoiceAsync()
+    private Task DownloadCurrentChoiceAsync() =>
+        _formatIndex < 0 || _formatIndex >= _formatChoices.Count
+            ? Task.CompletedTask
+            : DownloadChoiceAsync(_formatChoices[_formatIndex]);
+
+    private async Task DownloadChoiceAsync(FormatChoiceBuilder.Choice choice)
     {
         if (_shellPhase == ShellPhase.Downloading || _conversionTokenSource is not null)
-        {
             return;
-        }
 
-        if (_formatIndex < 0 || _formatIndex >= _formatChoices.Count)
-        {
-            return;
-        }
-
-        var choice = _formatChoices[_formatIndex];
         _shellDownloadLabel = choice.Label;
         _shellPercent = 0;
         _shellSpeed = "";

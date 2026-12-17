@@ -117,8 +117,15 @@ try
         "Reject non-HTTP input");
 
     var selector = YoutubeDownloadPolicy.GetMp4FormatSelector("1080P");
-    AssertTrue(selector.Contains("vcodec^=avc1", StringComparison.Ordinal),
-        "1080P selector must prefer H.264 to avoid AV1 403s");
+    var retrySelector = YoutubeDownloadPolicy.GetMp4FormatSelector("1080P", compatibilityRetry: true);
+    AssertTrue(retrySelector.Contains("vcodec^=avc1", StringComparison.Ordinal),
+        "403 retries should prefer H.264 to avoid blocked AV1 streams");
+    AssertTrue(new[] { selector, retrySelector }.All(rule => rule.Split('/').All(branch => branch.Contains("height<=1080"))),
+        "Neither normal nor retry rules can fall back to an uncapped stream");
+    var mp4Command = ToolProcess.Create("yt-dlp");
+    MainWindow.AddOutputFormatArguments(mp4Command, "MP4", "1080P", false);
+    AssertTrue(mp4Command.ArgumentList.Contains("height,vcodec:h264,acodec:aac") && mp4Command.ArgumentList.Contains("--remux-video"),
+        "Prioritize resolution, breaking ties by codec, and keep an MP4 container");
     AssertTrue(selector.Contains("height<=1080", StringComparison.Ordinal),
         "1080P selector must cap height");
     AssertTrue(YoutubeDownloadPolicy.GetMp4FormatSelector("4K").Contains("height<=2160", StringComparison.Ordinal),
@@ -140,6 +147,16 @@ try
           ]
         }
         """);
+    AssertTrue(FormatChoiceBuilder.PresetChoice(FormatPreset.ChooseLater, choices) == null,
+        "Choosing later must leave the format picker open");
+    AssertEqual("audio", FormatChoiceBuilder.PresetChoice(FormatPreset.Mp3, choices)?.Kind, "MP3 preselection");
+    AssertEqual("1080P", FormatChoiceBuilder.PresetChoice(FormatPreset.Mp4)?.Quality,
+        "A mixed batch should resolve its 1080p ceiling per item");
+    AssertEqual("1080P", FormatChoiceBuilder.PresetChoice(FormatPreset.Mp4, FormatChoiceBuilder.Fallback())?.Quality,
+        "Do not auto-select 4K for the 1080p preset");
+    AssertEqual("720P", FormatChoiceBuilder.PresetChoice(FormatPreset.Mp4,
+        [new("video", "480P", "480p"), new("video", "720P", "720p"), new("audio", "", "mp3")])?.Quality,
+        "A maximum of 720p should choose 720p even when formats are unsorted");
     AssertEqual("1080P", choices[0].Quality, "Highest video height is listed first");
     AssertTrue(choices[0].Label.Contains("1080p · mp4", StringComparison.Ordinal)
         && choices[0].Label.Contains("MB", StringComparison.Ordinal),

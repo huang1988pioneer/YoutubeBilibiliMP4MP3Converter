@@ -120,6 +120,12 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (FormatChoiceBuilder.PresetChoice(_formatPreset) is { } choice)
+        {
+            _ = DownloadChoiceAsync(choice);
+            return;
+        }
+
         // Flat metadata has no reliable per-video format or file size. These are quality
         // preferences. yt-dlp resolves them separately for each selected video.
         _formatChoices = FormatChoiceBuilder.Fallback();
@@ -160,7 +166,8 @@ public sealed partial class MainWindow
             toggle.Content = count == rows.Length ? "取消全選" : "全選";
             if (selection.PageCount > 1)
                 toggle.Content += $"（共 {rows.Length} 筆）";
-            next.Content = (lists ? "查看影片" : "選擇格式") + $"（已選 {count} / {rows.Length}）";
+            var action = lists ? "查看影片" : _formatPreset == FormatPreset.ChooseLater ? "選擇格式" : SubmitLabel;
+            next.Content = $"{action}（已選 {count} / {rows.Length}）";
             next.IsEnabled = count > 0;
             next.Opacity = count == 0 ? 0.45 : 1;
         }
@@ -225,6 +232,8 @@ public sealed partial class MainWindow
         }
         if (selection.Skipped + selection.Duplicates > 0)
             body.Children.Add(SectionLabel($"略過 {selection.Skipped} 個無法讀取的項目，合併 {selection.Duplicates} 個重複連結。", palette));
+        if (!lists)
+            body.Children.Add(BuildPresetSelector(palette, RefreshCount));
         body.Children.Add(next);
         if (selection.Parent != null)
             body.Children.Add(GhostButton(palette, "重選播放清單", () => BackToPlaylist(selection.Parent)));

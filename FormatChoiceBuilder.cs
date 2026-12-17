@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace YoutubeOrBilibiliMP3Converter;
 
+internal enum FormatPreset { ChooseLater, Mp4, Mp3 }
+
 /// <summary>
 /// Turns a yt-dlp info JSON document into the format rows shown on the picker:
 /// one mp4 row per video height, then an audio-only mp3 row.
@@ -10,6 +12,18 @@ namespace YoutubeOrBilibiliMP3Converter;
 internal static class FormatChoiceBuilder
 {
     internal sealed record Choice(string Kind, string Quality, string Label);
+
+    // Keep the cap for a batch. The first video's resolution must never limit later items.
+    public static Choice? PresetChoice(FormatPreset preset, IReadOnlyList<Choice>? singleVideo = null) =>
+        preset switch
+        {
+            FormatPreset.Mp3 => new("audio", "", "僅音訊 · mp3"),
+            FormatPreset.Mp4 => singleVideo?
+                .Where(choice => choice.Kind == "video" && YoutubeDownloadPolicy.ParseMaxHeight(choice.Quality) <= 1080)
+                .MaxBy(choice => YoutubeDownloadPolicy.ParseMaxHeight(choice.Quality))
+                ?? new("video", "1080P", "最高 1080p · mp4"),
+            _ => null
+        };
 
     public static List<Choice> FromJson(string json)
     {

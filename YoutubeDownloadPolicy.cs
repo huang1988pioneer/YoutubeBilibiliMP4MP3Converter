@@ -117,16 +117,20 @@ internal static class YoutubeDownloadPolicy
         return "1080P";
     }
 
-    public static string GetMp4FormatSelector(string? mp4Quality)
+    public static string GetMp4FormatSelector(string? mp4Quality, bool compatibilityRetry = false)
     {
         var maxHeight = ParseMaxHeight(mp4Quality);
 
-        // Prefer H.264 + AAC. AV1/WebM (399+251) is more likely to 403 on YouTube.
+        // A lower H.264 stream should not outrank the best available resolution.
+        if (!compatibilityRetry)
+            return $"bestvideo*[height<={maxHeight}]+bestaudio/best[height<={maxHeight}]";
+
+        // On a 403 retry prefer H.264 + AAC, still respecting the requested ceiling.
         return $"bestvideo[height<={maxHeight}][vcodec^=avc1]+bestaudio[acodec^=mp4a]/" +
                $"bestvideo[height<={maxHeight}][ext=mp4]+bestaudio[ext=m4a]/" +
                $"best[height<={maxHeight}][ext=mp4]/" +
                $"bestvideo[height<={maxHeight}]+bestaudio/" +
-               $"best[height<={maxHeight}]/best";
+               $"best[height<={maxHeight}]";
     }
 
     public static bool LooksLikeHttpForbidden(string? text) =>

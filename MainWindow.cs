@@ -5482,7 +5482,7 @@ public sealed partial class MainWindow : Window
         bool allowAutomaticForAnySite = false)
     {
         var startInfo = CreateYtDlpStartInfo(ytDlpPath, ffmpegPath, ffprobePath);
-        AddOutputFormatArguments(startInfo, outputFormat, mp4Quality);
+        AddOutputFormatArguments(startInfo, outputFormat, mp4Quality, youtubeFallback);
         startInfo.ArgumentList.Add("--encoding");
         startInfo.ArgumentList.Add("utf-8");
         startInfo.ArgumentList.Add("--ffmpeg-location");
@@ -6262,12 +6262,17 @@ public sealed partial class MainWindow : Window
         return TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out ts);
     }
 
-    private static void AddOutputFormatArguments(ProcessStartInfo startInfo, string outputFormat, string mp4Quality)
+    internal static void AddOutputFormatArguments(ProcessStartInfo startInfo, string outputFormat, string mp4Quality, bool compatibilityRetry)
     {
         if (outputFormat == "MP4")
         {
             startInfo.ArgumentList.Add("--format");
-            startInfo.ArgumentList.Add(YoutubeDownloadPolicy.GetMp4FormatSelector(mp4Quality));
+            startInfo.ArgumentList.Add(YoutubeDownloadPolicy.GetMp4FormatSelector(mp4Quality, compatibilityRetry));
+            startInfo.ArgumentList.Add("--format-sort-force");
+            startInfo.ArgumentList.Add("--format-sort");
+            startInfo.ArgumentList.Add("height,vcodec:h264,acodec:aac");
+            startInfo.ArgumentList.Add("--remux-video");
+            startInfo.ArgumentList.Add("mp4");
             startInfo.ArgumentList.Add("--merge-output-format");
             startInfo.ArgumentList.Add("mp4");
             return;
