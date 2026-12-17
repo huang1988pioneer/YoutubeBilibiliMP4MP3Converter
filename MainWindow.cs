@@ -4987,18 +4987,34 @@ public sealed partial class MainWindow : Window
                 AppendLog("");
                 AppendLog($"[{index + 1}/{pending.Count}] {item.Url}");
 
+                using var audio = item.Format == "MP3" ? new Mp3Staging() : null;
                 // Phase 1: media first (never blocked by subtitle rate-limits).
                 var code = await RunYtDlpAsync(
                     ytDlpPath,
                     ffmpegPath,
                     ffprobePath,
                     item.Url,
-                    outputPath,
+                    audio?.Folder ?? outputPath,
                     item.Format,
                     item.Quality,
                     includeSubtitles: false,
                     _conversionTokenSource.Token,
                     item);
+
+                if (code == 0 && audio != null)
+                {
+                    _lastMediaOutputPath = null;
+                    foreach (var source in audio.CompletedFiles())
+                    {
+                        var clean = await SanitizeMp3ForPlaybackAsync(ffmpegPath, source) ?? source;
+                        _lastMediaOutputPath = Mp3Staging.Publish(clean, outputPath, _includeSubtitles);
+                    }
+                    if (_lastMediaOutputPath == null)
+                    {
+                        AppendLog("未產生 MP3 音訊檔，請檢查片源與轉檔工具。");
+                        code = 1;
+                    }
+                }
 
                 if (code == 0 && _includeSubtitles)
                 {
@@ -5028,16 +5044,6 @@ public sealed partial class MainWindow : Window
                 {
                     successCount++;
                     var finalPath = ResolveMediaPath(outputPath, _lastMediaOutputPath, item.Format);
-                    if (string.Equals(item.Format, "MP3", StringComparison.OrdinalIgnoreCase)
-                        && !string.IsNullOrWhiteSpace(finalPath)
-                        && File.Exists(finalPath))
-                    {
-                        // Ensure the finished MP3 is openable by common Windows players
-                        // (strip broken cover art / nonstandard tags that block shell open).
-                        finalPath = await SanitizeMp3ForPlaybackAsync(ffmpegPath, finalPath)
-                            .ConfigureAwait(true) ?? finalPath;
-                    }
-
                     item.OutputPath = finalPath;
                     item.SetState(DownloadState.Completed);
                     item.SetProgress(100, "\u5b8c\u6210");
@@ -5619,7 +5625,10 @@ public sealed partial class MainWindow : Window
             startInfo.ArgumentList.Add("--paths");
             startInfo.ArgumentList.Add(outputPath);
             startInfo.ArgumentList.Add("--output");
-            startInfo.ArgumentList.Add(OutputTemplate(item, expand));
+            var subtitleTemplate = outputFormat == "MP3" && !expand && _lastMediaOutputPath != null
+                ? IoPath.GetFileNameWithoutExtension(_lastMediaOutputPath).Replace("%", "%%") + ".%(ext)s"
+                : OutputTemplate(item, expand);
+            startInfo.ArgumentList.Add(subtitleTemplate);
             AddBilibiliBrowserHeaders(startInfo, url);
             _ = AddCookieArguments(startInfo, url);
             startInfo.ArgumentList.Add(NormalizeMediaUrl(url, preservePlaylistParams: expand));

@@ -21,7 +21,7 @@ internal static class FormatChoiceBuilder
             FormatPreset.Mp4 => singleVideo?
                 .Where(choice => choice.Kind == "video" && YoutubeDownloadPolicy.ParseMaxHeight(choice.Quality) <= 1080)
                 .MaxBy(choice => YoutubeDownloadPolicy.ParseMaxHeight(choice.Quality))
-                ?? new("video", "1080P", "最高 1080p · mp4"),
+                ?? new("video", "1080P", "1080p 或以下 · mp4"),
             _ => null
         };
 

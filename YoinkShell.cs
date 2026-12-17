@@ -357,7 +357,7 @@ public sealed partial class MainWindow
         });
         foreach (var (preset, label) in new[]
         {
-            (FormatPreset.Mp4, "MP4 最高 1080p"), (FormatPreset.Mp3, "MP3"), (FormatPreset.ChooseLater, "之後再選")
+            (FormatPreset.Mp4, "MP4（1080p 或以下）"), (FormatPreset.Mp3, "MP3"), (FormatPreset.ChooseLater, "之後再選")
         })
         {
             var option = new RadioButton

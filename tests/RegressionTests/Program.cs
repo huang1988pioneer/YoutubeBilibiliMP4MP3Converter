@@ -92,6 +92,27 @@ try
     AssertFalse(YoutubeDownloadPolicy.IsYouTubeUrl("https://www.bilibili.com/video/BV1xx411c7mD"),
         "Bilibili URLs are not YouTube");
 
+    Directory.CreateDirectory(root);
+    var originalVideo = Path.Combine(root, "01 - Song.mp4");
+    File.WriteAllText(originalVideo, "keep this video");
+    string stagingFolder;
+    using (var audio = new Mp3Staging())
+    {
+        stagingFolder = audio.Folder;
+        var source = Path.Combine(audio.Folder, "01 - Song.mp3");
+        File.WriteAllText(source, "first audio");
+        File.WriteAllText(Path.ChangeExtension(source, ".mp4"), "temporary source");
+        var originalAudio = Mp3Staging.Publish(audio.CompletedFiles().Single(), root, false);
+        AssertEqual("keep this video", File.ReadAllText(originalVideo), "MP3 extraction must isolate same-named videos");
+        File.WriteAllText(source, "second audio");
+        var second = Mp3Staging.Publish(source, root, true);
+        AssertEqual("01 - Song (2).mp3", Path.GetFileName(second), "Number repeated audio exports");
+        AssertEqual("first audio", File.ReadAllText(originalAudio), "Existing MP3s must survive another export");
+    }
+    AssertFalse(Directory.Exists(stagingFolder), "Remove only the job's temporary files");
+    AssertEqual("keep this video", File.ReadAllText(originalVideo), "MP4 must remain after staging is cleaned");
+    Console.WriteLine("PASS: same-title MP4 and MP3 coexist");
+
     await PlaylistTests.RunAsync();
 
     string[] batchUrls = [
