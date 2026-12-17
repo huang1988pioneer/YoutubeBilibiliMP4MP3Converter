@@ -82,7 +82,8 @@ public sealed partial class MainWindow
     private TextBlock? _shellProgressMeta;
     private readonly List<FormatCard> _formatCards = [];
     private List<FormatChoiceBuilder.Choice> _formatChoices = [];
-    private readonly List<string> _shellUrlHistory = [];
+    private readonly ConversionHistory _history = new();
+    private IReadOnlyList<string> _shellUrlHistory => _history.Links;
     private FormatPreset _formatPreset = FormatPreset.ChooseLater;
     private int _formatIndex;
     private int _formatHover = -1;
@@ -1089,44 +1090,68 @@ public sealed partial class MainWindow
     private void BuildHistory(StackPanel page, ShellPalette palette)
     {
         var body = new StackPanel { Spacing = 8 };
-        body.Children.Add(new TextBlock
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        header.Children.Add(new TextBlock
         {
             Text = "轉換紀錄",
             Foreground = palette.Primary,
             FontSize = 24,
             FontWeight = FontWeight.SemiBold,
-            Margin = new Thickness(0, 4, 0, 8)
+            VerticalAlignment = VerticalAlignment.Center
         });
-        var files = _downloadItems.Where(item => item.State == DownloadState.Completed).Reverse().ToList();
-        var failures = _downloadItems.Select(item => item.Failure).OfType<DownloadFailure>().Reverse().ToList();
-        if (failures.Count > 0)
+        var confirm = new StackPanel { IsVisible = false, Spacing = 8 };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var clear = GhostButton(palette, "清除紀錄", () =>
         {
-            body.Children.Add(SectionLabel("失敗項目", palette));
-            AddFailureRows(body, palette, failures);
-        }
-        if (files.Count == 0 && failures.Count == 0 && _shellUrlHistory.Count == 0)
+            confirm.IsVisible = true;
+            actions.Children[0].Focus();
+        });
+        var empty = _history.Results.Count == 0 && _shellUrlHistory.Count == 0;
+        clear.IsEnabled = !empty;
+        Grid.SetColumn(clear, 1);
+        header.Children.Add(clear);
+        body.Children.Add(header);
+        confirm.Children.Add(new TextBlock
         {
-            body.Children.Add(CenterText("還沒有紀錄。", palette.Gray, 14, FontWeight.Normal));
-        }
+            Text = "確定清除所有轉換紀錄和最近連結？已下載的檔案會保留。",
+            TextWrapping = TextWrapping.Wrap, Foreground = palette.Primary
+        });
+        actions.Children.Add(GhostButton(palette, "取消", () =>
+        {
+            confirm.IsVisible = false;
+            clear.Focus();
+        }));
+        var remove = GhostButton(palette, "確認清除", () =>
+        {
+            _history.Clear();
+            _shellRecallIndex = -1;
+            RenderShell();
+        });
+        remove.Foreground = palette.Warn;
+        actions.Children.Add(remove);
+        confirm.Children.Add(actions);
+        body.Children.Add(confirm);
 
-        if (files.Count > 0)
+        if (_history.Error != null)
+            body.Children.Add(CenterText(_history.Error, palette.Warn, 14, FontWeight.Normal));
+        else if (empty)
+            body.Children.Add(CenterText("還沒有紀錄。", palette.Gray, 14, FontWeight.Normal));
+
+        foreach (var result in _history.Results)
         {
-            body.Children.Add(SectionLabel("檔案", palette));
-            foreach (var item in files.Take(12))
-            {
-                var captured = item;
-                body.Children.Add(ClickLine(
-                    palette,
-                    item.Title,
-                    $"{item.Format}  ·  {ShortenHome(item.OutputPath ?? "")}",
-                    () => OpenMediaFile(captured.OutputPath, captured.Format)));
-            }
+            var time = result.Time.ToLocalTime().ToString("yyyy/MM/dd HH:mm");
+            if (result.Failure is { } failure)
+                AddFailureRows(body, palette, [failure with { Number = $"{time} · 失敗 · {failure.Number}" }]);
+            else if (result.OutputPath is { } path)
+                body.Children.Add(ClickLine(palette, IoPath.GetFileNameWithoutExtension(path),
+                    $"{time}  ·  完成  ·  {result.Format}  ·  {ShortenHome(path)}",
+                    () => OpenMediaFile(path, result.Format)));
         }
 
         if (_shellUrlHistory.Count > 0)
         {
-            body.Children.Add(SectionLabel("連結", palette));
-            foreach (var url in _shellUrlHistory.Take(12))
+            body.Children.Add(SectionLabel("最近連結", palette));
+            foreach (var url in _shellUrlHistory)
             {
                 var captured = url;
                 body.Children.Add(ClickLine(palette, captured, "再抓一次", () =>
@@ -1587,6 +1612,7 @@ public sealed partial class MainWindow
         _shellFailures.Clear();
         _shellBatchSummary = null;
         _shellFailures.Add(new(number, title, url, "解析", reason));
+        _history.RecordFailure(_shellFailures[^1]);
         _shellError = "無法讀取連結";
         _shellPhase = ShellPhase.Error;
     }
@@ -1807,6 +1833,7 @@ public sealed partial class MainWindow
 
     private void ShowHistory()
     {
+        if (_history.Error == null) _history.Refresh();
         _shellPhase = ShellPhase.History;
         RenderShell();
     }
@@ -1909,18 +1936,12 @@ public sealed partial class MainWindow
 
     private void RememberShellUrl(string url)
     {
-        _shellUrlHistory.RemoveAll(entry => string.Equals(entry, url, StringComparison.OrdinalIgnoreCase));
-        _shellUrlHistory.Insert(0, url);
-        if (_shellUrlHistory.Count > 20)
-        {
-            _shellUrlHistory.RemoveAt(_shellUrlHistory.Count - 1);
-        }
-
+        _history.Remember(url);
         _shellRecallIndex = -1;
     }
 
     private bool HasCompletedDownloads() =>
-        _downloadItems.Any(item => item.State == DownloadState.Completed);
+        _history.Results.Any(result => result.OutputPath != null);
 
     private string BuildVideoMeta(ParsedVideoInfo? info)
     {

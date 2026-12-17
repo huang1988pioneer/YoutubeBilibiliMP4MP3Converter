@@ -13,7 +13,7 @@ internal sealed class RecentSearchSetting
 
 internal sealed class AppSettings
 {
-    private static readonly string SettingsDirectory = IoPath.Combine(
+    internal static readonly string SettingsDirectory = IoPath.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "YoutubeOrBilibiliMP3Converter");
 

@@ -5021,6 +5021,7 @@ public sealed partial class MainWindow : Window
                 successCount++;
                 item.OutputPath = _lastMediaOutputPath;
                 item.SetState(DownloadState.Completed);
+                if (item.OutputPath != null) _history.RecordSuccess(item.OutputPath, item.Format);
                 item.SetProgress(100, "完成");
                 AppendLog($"輸出檔案: {item.OutputPath}");
                 await WarnIfDownloadedDurationIsShortAsync(ffprobePath, outputPath, item.Format, item.Url);
@@ -5072,6 +5073,7 @@ public sealed partial class MainWindow : Window
         item.Failure = (item.Attempt ?? new DownloadAttempt()).Failure(
             item.Position, item.Title, item.Url, item.Format, code, reason);
         _shellFailures.Add(item.Failure);
+        _history.RecordFailure(item.Failure);
         item.SetState(DownloadState.Failed);
         item.SetProgress(item.Progress, "失敗");
         AppendLog($"{item.Failure.Heading} 失敗　{item.Failure.Reason}");

@@ -94,6 +94,49 @@ try
 
     Directory.CreateDirectory(root);
     var settingsFile = Path.Combine(root, "settings.json");
+    var historyFile = Path.Combine(root, "history.json");
+    var song = Path.Combine(root, "一首歌.mp3");
+    File.WriteAllText(song, "media");
+    File.WriteAllText(settingsFile, "{}");
+    var history = new ConversionHistory(historyFile);
+    var secondWindow = new ConversionHistory(historyFile);
+    var parseFailure = new DownloadFailure("2", "影片", "https://example.org/movie", "解析", "無法讀取");
+    history.Remember(parseFailure.Url);
+    history.RecordSuccess(song, "MP3");
+    history.RecordFailure(parseFailure);
+    history.Remember(parseFailure.Url);
+    var reopened = new ConversionHistory(historyFile);
+    AssertTrue(reopened.Results.Count == 2 && reopened.Results[0].Failure == parseFailure &&
+        reopened.Results[1].OutputPath == song && reopened.Results[1].Time != default,
+        "Successful and failed conversions must survive a restart, newest first");
+    AssertTrue(reopened.Links.Single() == parseFailure.Url, "Reusing a link should not duplicate it");
+    reopened.Clear();
+    var empty = new ConversionHistory(historyFile);
+    AssertTrue(empty.Results.Count == 0 && empty.Links.Count == 0 && empty.Error == null,
+        "Clearing conversion history must persist after a restart");
+    AssertTrue(File.ReadAllText(song) == "media" && File.ReadAllText(settingsFile) == "{}",
+        "Clearing history must preserve output files and settings");
+    history.Remember("https://example.org/next");
+    secondWindow.RecordFailure(parseFailure with { Format = "MP4" });
+    var latest = new ConversionHistory(historyFile);
+    AssertTrue(latest.Links.Count == 1 && latest.Results.Single().Failure?.Format == "MP4",
+        "Another window must not restore cleared results or drop newer links");
+    for (var i = 0; i < 101; i++)
+    {
+        latest.RecordSuccess(Path.Combine(root, $"{i}.mp4"), "MP4");
+        if (i < 21) latest.Remember($"https://example.org/{i}");
+    }
+    var limited = new ConversionHistory(historyFile);
+    AssertTrue(limited.Results.Count == 100 && limited.Links.Count == 20 &&
+        limited.Links[0] == "https://example.org/20", "Bound saved results and links");
+    File.WriteAllText(historyFile, "{");
+    var damaged = new ConversionHistory(historyFile);
+    AssertTrue(damaged.Error != null && damaged.Results.Count == 0, "Bad history should not block launch");
+    damaged.RecordSuccess(song, "MP3");
+    AssertTrue(new ConversionHistory(historyFile).Results.Single().OutputPath == song,
+        "Saving a conversion should recover from broken history");
+    Console.WriteLine("PASS: persistent conversion history and safe clearing");
+
     AppSettings ReadSettings() => AppSettings.Load(settingsFile);
     void SaveSettings(FormatPreset? preset, string actualFormat = "MP4") =>
         AppSettings.Save(root, 1, actualFormat, "720P", theme: "dark", outputPreset: preset, settingsPath: settingsFile);
