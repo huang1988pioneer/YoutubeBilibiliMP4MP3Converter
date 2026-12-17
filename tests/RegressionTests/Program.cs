@@ -443,6 +443,12 @@ try
     AssertEqual("第 3 筆 · MP4", missing.Heading, "No duplicate URLs when the title is missing");
     AssertEqual("https://example.com/c", missing.Url, "The missing video's URL remains available");
     AssertTrue(missing.Reason.Contains("404") && !missing.Reason.Contains("音訊"), "Keep each video's own error");
+    AssertEqual(missing.Url, missing.SourceUri?.AbsoluteUri, "Each failure opens its own original source");
+    const string watchLink = "https://www.youtube.com/watch?v=abc123&list=test#item";
+    AssertEqual(watchLink, (conversion with { Url = watchLink }).SourceUri?.AbsoluteUri,
+        "Preserve the failed link's video and playlist parameters");
+    foreach (var invalid in new[] { "file:///etc/hosts", "javascript:alert(1)", "not a URL", "custom:open" })
+        AssertTrue((missing with { Url = invalid }).SourceUri == null, "Only web links can open externally");
     var retry = new DownloadAttempt(broken.Title);
     var bareRetry = retry.Failure("第 1 筆", "", "https://example.com/b", "MP3", 7);
     AssertTrue(bareRetry.Reason.Contains("結束碼 7") && bareRetry.Title == "第二首",

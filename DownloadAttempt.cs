@@ -3,6 +3,9 @@ namespace YoutubeOrBilibiliMP3Converter;
 internal sealed record DownloadFailure(string Number, string? Title, string Url, string Format,
     string Reason, bool OfferUpdate = false)
 {
+    public Uri? SourceUri => Uri.TryCreate(Url, UriKind.Absolute, out var uri)
+        && uri.Scheme is "https" or "http" && !string.IsNullOrEmpty(uri.Host) ? uri : null;
+
     public string Heading => $"{Number} · {Format}" +
         (string.IsNullOrWhiteSpace(Title) || Title == Url ? "" : $"　{Title}");
 }

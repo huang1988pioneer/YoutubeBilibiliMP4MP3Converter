@@ -827,14 +827,65 @@ public sealed partial class MainWindow
             var last = _shellFailures[^1];
             body.Children.Add(new TextBlock
             {
-                Text = $"已有 {_shellFailures.Count} 筆失敗，最近一筆為 {last.Heading}\n{last.Url}",
+                Text = $"已有 {_shellFailures.Count} 筆失敗，最近一筆為 {last.Heading}",
                 Foreground = palette.Warn, TextWrapping = TextWrapping.Wrap, FontSize = 14
             });
+            AddFailureLink(body, palette, last);
         }
         page.Children.Add(SurfaceCard(palette, body));
     }
 
-    private static void AddFailureRows(StackPanel body, ShellPalette palette, IEnumerable<DownloadFailure> failures)
+    private void AddFailureLink(StackPanel row, ShellPalette palette, DownloadFailure failure)
+    {
+        if (failure.SourceUri is not { } uri)
+        {
+            row.Children.Add(new SelectableTextBlock
+            {
+                Text = failure.Url, Foreground = palette.Gray, FontSize = 14, TextWrapping = TextWrapping.Wrap
+            });
+            return;
+        }
+
+        var link = new HyperlinkButton
+        {
+            Padding = new Thickness(0, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Content = new TextBlock
+            {
+                Text = failure.Url, Foreground = palette.Accent, FontSize = 14,
+                TextWrapping = TextWrapping.Wrap, TextDecorations = TextDecorations.Underline
+            }
+        };
+        Avalonia.Automation.AutomationProperties.SetName(link, $"在瀏覽器開啟 {failure.Url}");
+        ToolTip.SetTip(link, "在預設瀏覽器開啟原始連結");
+        var error = new SelectableTextBlock
+        {
+            Foreground = palette.Warn, FontSize = 13, TextWrapping = TextWrapping.Wrap, IsVisible = false
+        };
+        link.Click += async (_, _) =>
+        {
+            try
+            {
+                if (await Launcher.LaunchUriAsync(uri))
+                {
+                    link.IsVisited = true;
+                    error.IsVisible = false;
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog(ex.Message);
+            }
+            error.Text = $"無法開啟預設瀏覽器，請複製連結手動開啟。\n{failure.Url}";
+            error.IsVisible = true;
+        };
+        row.Children.Add(link);
+        row.Children.Add(error);
+    }
+
+    private void AddFailureRows(StackPanel body, ShellPalette palette, IEnumerable<DownloadFailure> failures)
     {
         foreach (var failure in failures)
         {
@@ -844,10 +895,7 @@ public sealed partial class MainWindow
                 Text = failure.Heading, Foreground = palette.Primary, FontSize = 16,
                 FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
             });
-            row.Children.Add(new SelectableTextBlock
-            {
-                Text = failure.Url, Foreground = palette.Gray, FontSize = 13, TextWrapping = TextWrapping.Wrap
-            });
+            AddFailureLink(row, palette, failure);
             row.Children.Add(new SelectableTextBlock
             {
                 Text = failure.Reason, Foreground = palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap
