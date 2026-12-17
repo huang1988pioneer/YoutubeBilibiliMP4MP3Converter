@@ -166,6 +166,7 @@ public sealed partial class MainWindow : Window
     {
         var settings = AppSettings.Load();
         _outputFormat = settings.OutputFormat;
+        _formatPreset = settings.PreferredPreset;
         _mp4Quality = NormalizeMp4Quality(settings.Mp4Quality);
         _includeSubtitles = settings.IncludeSubtitles ?? false;
         _downloadPlaylist = settings.DownloadPlaylist ?? false;
@@ -7031,7 +7032,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void SaveSettingsIfPossible()
+    private void SaveSettingsIfPossible(FormatPreset? outputPreset = null)
     {
         var outputPath = _outputBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(outputPath) || !Directory.Exists(outputPath))
@@ -7057,7 +7058,8 @@ public sealed partial class MainWindow : Window
                     SearchedAtUtc = e.SearchedAtUtc
                 })
                 .ToList(),
-            _shellTheme.ToString().ToLowerInvariant());
+            _shellTheme.ToString().ToLowerInvariant(),
+            outputPreset: outputPreset);
     }
 
     private static string NormalizeMp4Quality(string? quality) =>

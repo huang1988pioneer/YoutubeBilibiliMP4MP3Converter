@@ -93,6 +93,33 @@ try
         "Bilibili URLs are not YouTube");
 
     Directory.CreateDirectory(root);
+    var settingsFile = Path.Combine(root, "settings.json");
+    AppSettings ReadSettings() => AppSettings.Load(settingsFile);
+    void SaveSettings(FormatPreset? preset, string actualFormat = "MP4") =>
+        AppSettings.Save(root, 1, actualFormat, "720P", theme: "dark", outputPreset: preset, settingsPath: settingsFile);
+    AssertTrue(ReadSettings().PreferredPreset == FormatPreset.ChooseLater, "First launch should ask for a format");
+    File.WriteAllText(settingsFile, "{}");
+    AssertTrue(ReadSettings().PreferredPreset == FormatPreset.ChooseLater, "No saved output format should ask first");
+    foreach (var (legacy, expected) in new[] { ("MP3", FormatPreset.Mp3), ("MP4", FormatPreset.Mp4) })
+    {
+        File.WriteAllText(settingsFile, $$"""{"OutputFormat":"{{legacy}}"}""");
+        AssertTrue(ReadSettings().PreferredPreset == expected, "Migrate the previous download format");
+    }
+    foreach (var preset in new[] { FormatPreset.Mp3, FormatPreset.Mp4, FormatPreset.ChooseLater })
+    {
+        SaveSettings(preset);
+        AssertTrue(ReadSettings().PreferredPreset == preset, "Reopen immediately after choosing " + preset);
+        SaveSettings(null, "MP3");
+        var saved = ReadSettings();
+        AssertTrue(saved.PreferredPreset == preset, "A later download must not replace the selected preset");
+        AssertEqual("MP3", saved.OutputFormat, "The actual download format remains independent");
+        AssertEqual("dark", saved.Theme, "Preserve other settings");
+    }
+    File.WriteAllText(settingsFile, """{"OutputPreset":"unknown","OutputFormat":"MP3","Theme":"dark"}""");
+    AssertTrue(ReadSettings().PreferredPreset == FormatPreset.ChooseLater, "Unknown presets must not start a download");
+    AssertEqual("dark", ReadSettings().Theme, "An unknown preset must not reset unrelated preferences");
+    Console.WriteLine("PASS: format preset persistence, legacy migration and independent download choices");
+
     var originalVideo = Path.Combine(root, "01 - Song.mp4");
     File.WriteAllText(originalVideo, "keep this video");
     string stagingFolder;

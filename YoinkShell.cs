@@ -372,6 +372,7 @@ public sealed partial class MainWindow
                 if (option.IsChecked != true)
                     return;
                 _formatPreset = preset;
+                SaveSettingsIfPossible(preset);
                 changed();
                 _shellUrlBox?.Focus();
             };

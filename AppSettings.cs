@@ -26,7 +26,17 @@ internal sealed class AppSettings
 
     public string LastOutputFolder { get; init; } = GetDefaultOutputFolder();
     public int UrlInputCount { get; init; } = 1;
-    public string OutputFormat { get; init; } = "MP4";
+    public string OutputFormat { get; init; } = "";
+    public string? OutputPreset { get; init; }
+
+    // The selector can stay on ChooseLater even after a one-off MP3 or MP4 download.
+    internal FormatPreset PreferredPreset => OutputPreset?.ToUpperInvariant() switch
+    {
+        "MP4" => FormatPreset.Mp4,
+        "MP3" => FormatPreset.Mp3,
+        _ => FormatPreset.ChooseLater
+    };
+
     public string Mp4Quality { get; init; } = "1080P";
     public bool? IncludeSubtitles { get; init; } = false;
     public bool? DownloadPlaylist { get; init; } = false;
@@ -36,11 +46,11 @@ internal sealed class AppSettings
     public List<RecentSearchSetting>? RecentSearches { get; init; }
     public string? Theme { get; init; }
 
-    public static AppSettings Load()
+    public static AppSettings Load(string? settingsPath = null)
     {
         try
         {
-            var path = File.Exists(SettingsPath) ? SettingsPath : LegacySettingsPath;
+            var path = settingsPath ?? (File.Exists(SettingsPath) ? SettingsPath : LegacySettingsPath);
             if (File.Exists(path))
             {
                 var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path));
@@ -70,6 +80,8 @@ internal sealed class AppSettings
                             : GetDefaultOutputFolder(),
                         UrlInputCount = settings.UrlInputCount is 1 or 3 or 7 ? settings.UrlInputCount : 1,
                         OutputFormat = string.Equals(settings.OutputFormat, "MP3", StringComparison.OrdinalIgnoreCase) ? "MP3" : "MP4",
+                        // Legacy settings only stored the format of the last download.
+                        OutputPreset = settings.OutputPreset ?? settings.OutputFormat,
                         Mp4Quality = YoutubeDownloadPolicy.NormalizeQuality(settings.Mp4Quality),
                         Theme = settings.Theme,
                         // Missing property in older settings.json => default off.
@@ -90,7 +102,7 @@ internal sealed class AppSettings
             // Invalid settings should not stop the app from opening.
         }
 
-        return new AppSettings();
+        return new AppSettings { OutputFormat = "MP4" };
     }
 
     public static void Save(
@@ -104,16 +116,21 @@ internal sealed class AppSettings
         string? cookieFilePath = null,
         bool downloadPlaylist = false,
         IReadOnlyList<RecentSearchSetting>? recentSearches = null,
-        string? theme = null)
+        string? theme = null,
+        FormatPreset? outputPreset = null,
+        string? settingsPath = null)
     {
         try
         {
-            Directory.CreateDirectory(SettingsDirectory);
+            var path = settingsPath ?? SettingsPath;
+            Directory.CreateDirectory(IoPath.GetDirectoryName(IoPath.GetFullPath(path))!);
             var settings = new AppSettings
             {
                 LastOutputFolder = outputFolder,
                 UrlInputCount = urlInputCount,
                 OutputFormat = string.Equals(outputFormat, "MP3", StringComparison.OrdinalIgnoreCase) ? "MP3" : "MP4",
+                // Unrelated saves (including downloads in another window) keep the last explicit selection.
+                OutputPreset = (outputPreset ?? Load(settingsPath).PreferredPreset).ToString(),
                 Mp4Quality = YoutubeDownloadPolicy.NormalizeQuality(mp4Quality),
                 IncludeSubtitles = includeSubtitles,
                 DownloadPlaylist = downloadPlaylist,
@@ -124,7 +141,7 @@ internal sealed class AppSettings
                 Theme = theme
             };
             var json = JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(SettingsPath, json);
+            File.WriteAllText(path, json);
         }
         catch
         {
