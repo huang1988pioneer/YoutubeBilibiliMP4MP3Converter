@@ -27,9 +27,6 @@ public sealed partial class MainWindow : Window
     private static readonly string[] Mp4QualityOptions = ["480P", "720P", "1080P", "4K"];
     private static readonly Encoding Utf8Strict = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly Encoding SystemAnsiEncoding = GetSystemAnsiEncoding();
-    private static readonly Regex ProgressRegex = new(
-        @"\[download\]\s+(?<percent>\d+(?:\.\d+)?)%.*?at\s+(?<speed>\S+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex DestinationRegex = new(
         @"(?:Destination:\s+|Merging formats into "")(?<path>.+?)(?:""|$)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -158,6 +155,8 @@ public sealed partial class MainWindow : Window
     private readonly StringBuilder _pendingLogChunk = new();
     private bool _logFlushScheduled;
     private DateTime _lastProgressUiUtc = DateTime.MinValue;
+    /// <summary>When the current item started downloading, used to estimate the remaining time.</summary>
+    private DateTime _currentDownloadStartedUtc = DateTime.UtcNow;
     private DateTime _lastFooterUiUtc = DateTime.MinValue;
     private const int MaxLogCharacters = 180_000;
     private const int ProgressUiIntervalMs = 250;
@@ -3548,7 +3547,8 @@ public sealed partial class MainWindow : Window
         CancellationToken token,
         bool allowAutomaticBrowserCookies = true,
         bool allowAutomaticForAnySite = false,
-        bool recordCookieFailure = true)
+        bool recordCookieFailure = true,
+        bool captureFormatChoices = true)
     {
         var startInfo = ToolProcess.Create(ytDlpPath);
         startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
@@ -3594,7 +3594,8 @@ public sealed partial class MainWindow : Window
                     token,
                     allowAutomaticBrowserCookies: true,
                     allowAutomaticForAnySite: true,
-                    recordCookieFailure: false);
+                    recordCookieFailure: false,
+                    captureFormatChoices: captureFormatChoices);
                 if (unlocked is not null)
                 {
                     return unlocked;
@@ -3615,12 +3616,14 @@ public sealed partial class MainWindow : Window
                         token,
                         allowAutomaticBrowserCookies: true,
                         allowAutomaticForAnySite: allowAutomaticForAnySite,
-                        recordCookieFailure: true);
+                        recordCookieFailure: true,
+                        captureFormatChoices: captureFormatChoices);
                 }
 
                 _automaticBrowserCookiesUnavailable = true;
                 AppendLog("\u81ea\u52d5\u8b80\u53d6\u700f\u89bd\u5668 Cookies \u5931\u6557\uff0c\u6539\u7528\u4e0d\u767b\u5165\u6a21\u5f0f\u91cd\u8a66\u3002");
-                return await DumpVideoInfoAsync(ytDlpPath, url, token, allowAutomaticBrowserCookies: false);
+                return await DumpVideoInfoAsync(ytDlpPath, url, token, allowAutomaticBrowserCookies: false,
+                    captureFormatChoices: captureFormatChoices);
             }
 
             _offerYtDlpUpdate = DownloadFailureText.ShouldOfferYtDlpUpdate(stderr);
@@ -3631,58 +3634,15 @@ public sealed partial class MainWindow : Window
         try
         {
             using var doc = JsonDocument.Parse(stdout);
-            var root = doc.RootElement;
-            var title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "\u672a\u77e5\u6a19\u984c" : "\u672a\u77e5\u6a19\u984c";
-            double? duration = root.TryGetProperty("duration", out var d) && d.ValueKind == JsonValueKind.Number
-                ? d.GetDouble()
-                : null;
-            long? views = root.TryGetProperty("view_count", out var v) && v.ValueKind == JsonValueKind.Number
-                ? v.GetInt64()
-                : null;
-            long? channelFollowers = root.TryGetProperty("channel_follower_count", out var cf)
-                && cf.ValueKind == JsonValueKind.Number
-                ? cf.GetInt64()
-                : null;
-            string? upload = null;
-            if (root.TryGetProperty("upload_date", out var ud) && ud.GetString() is { Length: 8 } raw)
+            var (info, choices) = ReadVideoInfoPayload(doc.RootElement, url);
+            if (captureFormatChoices)
             {
-                upload = $"{raw[..4]}-{raw[4..6]}-{raw[6..8]}";
+                _formatChoices = choices;
             }
-
-            var thumbnail = ExtractThumbnailUrl(root);
-            var webpage = root.TryGetProperty("webpage_url", out var wu) ? wu.GetString() : null;
-            if (string.IsNullOrWhiteSpace(webpage))
-            {
-                webpage = root.TryGetProperty("original_url", out var ou) ? ou.GetString() : url;
-            }
-
-            var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-            var extractor = root.TryGetProperty("extractor_key", out var ek)
-                ? ek.GetString()
-                : root.TryGetProperty("extractor", out var ex) ? ex.GetString() : null;
-
-            var channelName = root.TryGetProperty("channel", out var channel) ? channel.GetString() : null;
-            if (string.IsNullOrWhiteSpace(channelName) && root.TryGetProperty("uploader", out var uploader))
-            {
-                channelName = uploader.GetString();
-            }
-
-            var availableDuration = ExtractMaxFormatDurationSeconds(root);
-            var description = root.TryGetProperty("description", out var desc) ? desc.GetString() : null;
-            var availability = root.TryGetProperty("availability", out var av) ? av.GetString() : null;
-            var (isPreviewOnly, accessWarning, accessKind) = DetectLimitedAccess(
-                title,
-                description,
-                availability,
-                duration,
-                availableDuration,
-                IsBilibiliVideoUrl(url));
-
-            _formatChoices = FormatChoiceBuilder.FromElement(root);
 
             if (!allowAutomaticForAnySite
                 && cookieSelection is null
-                && VideoAccess.RequiresAccount(accessKind))
+                && VideoAccess.RequiresAccount(info.Access))
             {
                 AppendLog("會員或付費影片，改用瀏覽器 Cookies 讀取可下載畫質。");
                 var unlocked = await DumpVideoInfoAsync(
@@ -3691,30 +3651,15 @@ public sealed partial class MainWindow : Window
                     token,
                     allowAutomaticBrowserCookies: true,
                     allowAutomaticForAnySite: true,
-                    recordCookieFailure: false);
+                    recordCookieFailure: false,
+                    captureFormatChoices: captureFormatChoices);
                 if (unlocked is not null)
                 {
                     return unlocked;
                 }
             }
 
-            return new ParsedVideoInfo(
-                title,
-                duration ?? availableDuration,
-                views,
-                channelFollowers,
-                upload,
-                url,
-                thumbnail,
-                webpage,
-                id,
-                extractor,
-                channelName,
-                ExpectedDurationSeconds: duration ?? availableDuration,
-                AvailableDurationSeconds: availableDuration,
-                IsPreviewOnly: isPreviewOnly,
-                AccessWarning: accessWarning,
-                Access: accessKind);
+            return info;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -3725,6 +3670,81 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Turn one yt-dlp metadata document into video information and the format list.
+    /// Kept free of shared state so a link preview can reuse it.
+    /// </summary>
+    internal static (ParsedVideoInfo Info, List<FormatChoiceBuilder.Choice> Choices) ReadVideoInfoPayload(
+        JsonElement root,
+        string url)
+    {
+        var title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "\u672a\u77e5\u6a19\u984c" : "\u672a\u77e5\u6a19\u984c";
+        double? duration = root.TryGetProperty("duration", out var d) && d.ValueKind == JsonValueKind.Number
+            ? d.GetDouble()
+            : null;
+        long? views = root.TryGetProperty("view_count", out var v) && v.ValueKind == JsonValueKind.Number
+            ? v.GetInt64()
+            : null;
+        long? channelFollowers = root.TryGetProperty("channel_follower_count", out var cf)
+                && cf.ValueKind == JsonValueKind.Number
+            ? cf.GetInt64()
+            : null;
+        string? upload = null;
+        if (root.TryGetProperty("upload_date", out var ud) && ud.GetString() is { Length: 8 } raw)
+        {
+            upload = $"{raw[..4]}-{raw[4..6]}-{raw[6..8]}";
+        }
+
+        var thumbnail = ExtractThumbnailUrl(root);
+        var webpage = root.TryGetProperty("webpage_url", out var wu) ? wu.GetString() : null;
+        if (string.IsNullOrWhiteSpace(webpage))
+        {
+            webpage = root.TryGetProperty("original_url", out var ou) ? ou.GetString() : url;
+        }
+
+        var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+        var extractor = root.TryGetProperty("extractor_key", out var ek)
+            ? ek.GetString()
+            : root.TryGetProperty("extractor", out var ex) ? ex.GetString() : null;
+
+        var channelName = root.TryGetProperty("channel", out var channel) ? channel.GetString() : null;
+        if (string.IsNullOrWhiteSpace(channelName) && root.TryGetProperty("uploader", out var uploader))
+        {
+            channelName = uploader.GetString();
+        }
+
+        var availableDuration = ExtractMaxFormatDurationSeconds(root);
+        var description = root.TryGetProperty("description", out var desc) ? desc.GetString() : null;
+        var availability = root.TryGetProperty("availability", out var av) ? av.GetString() : null;
+        var (isPreviewOnly, accessWarning, accessKind) = DetectLimitedAccess(
+            title,
+            description,
+            availability,
+            duration,
+            availableDuration,
+            IsBilibiliVideoUrl(url));
+
+        var choices = FormatChoiceBuilder.FromElement(root);
+
+        var info = new ParsedVideoInfo(
+            title,
+            duration ?? availableDuration,
+            views,
+            channelFollowers,
+            upload,
+            url,
+            thumbnail,
+            webpage,
+            id,
+            extractor,
+            channelName,
+            ExpectedDurationSeconds: duration ?? availableDuration,
+            AvailableDurationSeconds: availableDuration,
+            IsPreviewOnly: isPreviewOnly,
+            AccessWarning: accessWarning,
+            Access: accessKind);
+        return (info, choices);
+    }
     private void ShowParseError(string detail)
     {
         _parseErrorText.Text = detail;
@@ -3887,7 +3907,11 @@ public sealed partial class MainWindow : Window
         return (durationMismatch, warning, access);
     }
 
-    private async Task<ParsedVideoInfo?> DumpChannelInfoAsync(string ytDlpPath, string channelUrl, CancellationToken token)
+    private async Task<ParsedVideoInfo?> DumpChannelInfoAsync(
+        string ytDlpPath,
+        string channelUrl,
+        CancellationToken token,
+        bool captureFormatChoices = true)
     {
         var sampleVideoUrl = await FindChannelSampleVideoUrlAsync(ytDlpPath, channelUrl, token);
         if (string.IsNullOrWhiteSpace(sampleVideoUrl))
@@ -3896,7 +3920,8 @@ public sealed partial class MainWindow : Window
             return null;
         }
 
-        var sampleInfo = await DumpVideoInfoAsync(ytDlpPath, sampleVideoUrl, token);
+        var sampleInfo = await DumpVideoInfoAsync(ytDlpPath, sampleVideoUrl, token,
+            captureFormatChoices: captureFormatChoices);
         if (sampleInfo is null)
         {
             return null;
@@ -4977,10 +5002,12 @@ public sealed partial class MainWindow : Window
                 }
 
                 _activeDownload = item;
+                _currentDownloadStartedUtc = DateTime.UtcNow;
                 if (_shellPhase == ShellPhase.Downloading && (pending.Count > 1 || selection != null))
                 {
                     _shellPercent = 0;
                     _shellSpeed = "";
+                    _shellEta = "";
                     _shellProcessing = false;
                     _shellBatchPosition = $"第 {index + 1} / {pending.Count} 支影片";
                     RenderShell();
@@ -5082,6 +5109,7 @@ public sealed partial class MainWindow : Window
     private async Task<int> DownloadMediaAsync(DownloadItemView item, string ytDlpPath, string ffmpegPath,
         string ffprobePath, string outputPath, CancellationToken token)
     {
+        _currentDownloadStartedUtc = DateTime.UtcNow;
         using var audio = item.Format == "MP3" ? new Mp3Staging() : null;
         // Phase 1: media first (never blocked by subtitle rate-limits).
         var code = await RunYtDlpAsync(
@@ -6685,7 +6713,7 @@ public sealed partial class MainWindow : Window
         TryCaptureMediaPath(line);
 
         // Progress lines fire many times per second — update bar only, do not flood the log.
-        if (ProgressRegex.IsMatch(line))
+        if (DownloadProgress.Parse(line) is not null)
         {
             TryUpdateProgress(line, item);
             return;
@@ -6753,18 +6781,14 @@ public sealed partial class MainWindow : Window
 
     private void TryUpdateProgress(string line, DownloadItemView? item)
     {
-        var match = ProgressRegex.Match(line);
-        if (!match.Success)
+        var progress = DownloadProgress.Parse(line);
+        if (progress is null)
         {
             return;
         }
 
-        if (!double.TryParse(match.Groups["percent"].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var percent))
-        {
-            return;
-        }
-
-        var speed = match.Groups["speed"].Value;
+        var percent = progress.Value.Percent;
+        var speed = progress.Value.Speed;
         _lastSpeed = speed;
 
         var now = DateTime.UtcNow;
@@ -6774,9 +6798,13 @@ public sealed partial class MainWindow : Window
         }
 
         _lastProgressUiUtc = now;
+        // yt-dlp reports its own remaining time; fall back to the elapsed time
+        // when the line does not carry an ETA.
+        var eta = progress.Value.Eta
+            ?? DownloadProgress.EstimateEta(percent, now - _currentDownloadStartedUtc);
         UpdateFooter();
         item?.SetProgress(percent, $"{percent:0.#}%  ({speed})");
-        NotifyShellProgress(percent, speed);
+        NotifyShellProgress(percent, speed, eta);
     }
 
     private static string DecodeProcessText(byte[] bytes)
@@ -7331,7 +7359,7 @@ public sealed partial class MainWindow : Window
     private sealed record PreviewStreamInfo(string Url, string Referer);
     private sealed record CookieSelection(string Label, bool IsAutomaticBrowser);
     private sealed record YtDlpAttemptResult(int ExitCode, bool UsedAutomaticBrowserCookies);
-    private sealed record ParsedVideoInfo(
+    internal sealed record ParsedVideoInfo(
         string Title,
         double? DurationSeconds,
         long? ViewCount,

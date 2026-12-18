@@ -4,7 +4,8 @@ using System.Text.RegularExpressions;
 
 namespace YoutubeOrBilibiliMP3Converter;
 
-internal sealed record PlaylistItem(string Url, string Title, double? Duration = null, int? VideoCount = null);
+internal sealed record PlaylistItem(string Url, string Title, double? Duration = null, int? VideoCount = null,
+    string? ThumbnailUrl = null);
 internal sealed record PlaylistGroup(string Title, List<PlaylistItem> Items, int Skipped = 0);
 
 internal sealed record PlaylistSource(string Url, string? Mid = null, string? ListId = null, bool Series = false)
@@ -70,7 +71,8 @@ internal static class PlaylistReader
             var title = Text(entry, "title");
             if (title is "[Private video]" or "[Deleted video]" || Text(entry, "availability") == "private")
                 continue;
-            items.Add(new($"https://www.youtube.com/watch?v={id}", title ?? id, Duration(entry)));
+            items.Add(new($"https://www.youtube.com/watch?v={id}", title ?? id, Duration(entry),
+                ThumbnailUrl: YouTubeThumbnail(entry, id)));
         }
 
         return new(Text(root, "title") ?? "YouTube 播放清單", items, entries.GetArrayLength() - items.Count);

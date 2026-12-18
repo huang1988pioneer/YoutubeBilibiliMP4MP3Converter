@@ -19,6 +19,7 @@ public sealed partial class MainWindow
     {
         Input,
         Probing,
+        Preview,
         Playlist,
         Picking,
         Downloading,
@@ -80,6 +81,7 @@ public sealed partial class MainWindow
     private TextBlock? _shellSpinner;
     private ProgressBar? _shellProgressBar;
     private TextBlock? _shellProgressMeta;
+    private TextBlock? _shellProgressPercent;
     private readonly List<FormatCard> _formatCards = [];
     private List<FormatChoiceBuilder.Choice> _formatChoices = [];
     private readonly ConversionHistory _history = new();
@@ -99,6 +101,7 @@ public sealed partial class MainWindow
     private bool _shellProcessing;
     private bool _shellSearching;
     private double _shellPercent;
+    private string _shellEta = "";
     private string _shellDraft = "";
     private string _shellSearchDraft = "";
     private string? _shellWarning;
@@ -115,6 +118,12 @@ public sealed partial class MainWindow
     private Bitmap? _shellPreviewBitmap;
     private int _shellPreviewVersion;
     private string? _shellPreviewUrl;
+    /// <summary>One preview card per pasted link.</summary>
+    private List<LinkPreviewEntry> _linkPreviews = [];
+    private bool _shellPreviewing;
+    private string _shellPreviewStatus = "";
+    private TextBlock? _shellPreviewStatusLine;
+    private readonly List<Bitmap> _shellPreviewThumbnails = [];
 
     private Control CreateShellRoot()
     {
@@ -187,6 +196,7 @@ public sealed partial class MainWindow
             _shellSpinner = null;
             _shellProgressBar = null;
             _shellProgressMeta = null;
+            _shellProgressPercent = null;
             _formatCards.Clear();
             _shellPreviewFrame = null;
 
@@ -214,6 +224,9 @@ public sealed partial class MainWindow
                     break;
                 case ShellPhase.Probing:
                     BuildProbing(page, palette);
+                    break;
+                case ShellPhase.Preview:
+                    BuildPreview(page, palette);
                     break;
                 case ShellPhase.Playlist:
                     BuildPlaylist(page, palette, _playlist!);
@@ -432,6 +445,8 @@ public sealed partial class MainWindow
         Avalonia.Automation.AutomationProperties.SetName(box, "影片或播放清單");
         editor.Children.Add(box);
         var submit = PrimaryButton(palette, "查看格式", () => _ = SubmitShellUrlAsync(), enabled: !_updatingYtDlp);
+        var previewLink = GhostButton(palette, "預覽連結", () => _ = StartLinkPreviewAsync());
+        Avalonia.Automation.AutomationProperties.SetName(previewLink, "預覽連結");
         void UpdateCount()
         {
             var urls = ExtractHttpUrls(box.Text, _downloadPlaylist);
@@ -439,6 +454,7 @@ public sealed partial class MainWindow
                 ? "正在更新 yt-dlp…"
                 : urls.Any(url => PlaylistSource.Parse(url) != null) ? "查看播放清單"
                 : urls.Length > 0 ? $"{SubmitLabel}（{urls.Length} 個連結）" : SubmitLabel;
+            previewLink.IsEnabled = !_updatingYtDlp && urls.Length > 0;
         }
         editor.Children.Add(BuildPresetSelector(palette, UpdateCount));
         UpdateCount();
@@ -459,7 +475,7 @@ public sealed partial class MainWindow
             _shellRecallIndex = -1;
         };
         _shellUrlBox = box;
-        var actions = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        var actions = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 12 };
         actions.Children.Add(new TextBlock
         {
             Text = "多個網址可用空格或換行分隔。Shift + Enter 換行。",
@@ -468,7 +484,9 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center
         });
-        Grid.SetColumn(submit, 1);
+        Grid.SetColumn(previewLink, 1);
+        actions.Children.Add(previewLink);
+        Grid.SetColumn(submit, 2);
         actions.Children.Add(submit);
         editor.Children.Add(actions);
 
@@ -529,6 +547,297 @@ public sealed partial class MainWindow
         copy.Margin = new Thickness(12, 0, 0, 0);
         row.Children.Add(copy);
         page.Children.Add(SurfaceCard(palette, row));
+    }
+
+    /// <summary>
+    /// Link preview: one card per pasted link, with its cover image when the
+    /// source provides one, so a batch of links can be checked before downloading.
+    /// </summary>
+    private void BuildPreview(StackPanel page, ShellPalette palette)
+    {
+        page.Children.Add(Eyebrow(
+            _shellPreviewing ? "正在預覽連結" : $"連結預覽 · {_linkPreviews.Count} 個連結", palette));
+        page.Children.Add(Gap(10));
+
+        if (_shellPreviewing)
+        {
+            var status = new TextBlock
+            {
+                Text = _shellPreviewStatus.Length > 0 ? _shellPreviewStatus : "正在讀取影片資訊…",
+                Foreground = palette.Primary,
+                FontSize = 15,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+            _shellPreviewStatusLine = status;
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+            var spinner = new TextBlock
+            {
+                Text = SpinFrames[0],
+                Foreground = palette.Accent,
+                FontSize = 18,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.Children.Add(spinner);
+            Grid.SetColumn(status, 1);
+            status.Margin = new Thickness(12, 0, 0, 0);
+            row.Children.Add(status);
+            page.Children.Add(SurfaceCard(palette, row));
+            return;
+        }
+
+        if (_linkPreviews.Count == 0)
+        {
+            page.Children.Add(SurfaceCard(palette, new TextBlock
+            {
+                Text = "沒有可預覽的連結。",
+                Foreground = palette.Gray,
+                FontSize = 14,
+                TextWrapping = TextWrapping.Wrap
+            }));
+            return;
+        }
+
+        foreach (var entry in _linkPreviews)
+        {
+            page.Children.Add(SurfaceCard(palette, BuildPreviewCard(entry, palette)));
+            page.Children.Add(Gap(10));
+        }
+
+        var actions = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 12 };
+        actions.Children.Add(new TextBlock
+        {
+            Text = "確認無誤後再下載；預覽不會開始下載。",
+            Foreground = palette.Gray,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap
+        });
+        var back = GhostButton(palette, "返回", () => ShowInput(clear: false));
+        Grid.SetColumn(back, 1);
+        actions.Children.Add(back);
+        var start = PrimaryButton(palette, SubmitLabel, () => _ = SubmitShellUrlAsync());
+        Grid.SetColumn(start, 2);
+        actions.Children.Add(start);
+        page.Children.Add(actions);
+    }
+
+    private Control BuildPreviewCard(LinkPreviewEntry entry, ShellPalette palette)
+    {
+        var placeholder = new TextBlock
+        {
+            Text = "無預覽圖",
+            Foreground = palette.Gray,
+            FontSize = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var image = new Image
+        {
+            Stretch = Stretch.UniformToFill,
+            IsVisible = false
+        };
+        var thumb = new Border
+        {
+            Width = 168,
+            Height = 96,
+            CornerRadius = new CornerRadius(10),
+            ClipToBounds = true,
+            Background = palette.Track,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = placeholder
+        };
+        if (!string.IsNullOrWhiteSpace(entry.ThumbnailUrl))
+        {
+            _ = LoadPreviewCardThumbnailAsync(entry.ThumbnailUrl, image, placeholder, thumb);
+        }
+
+        var copy = new StackPanel
+        {
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 0, 0)
+        };
+        if (!string.IsNullOrWhiteSpace(entry.Error))
+        {
+            copy.Children.Add(new TextBlock
+            {
+                Text = "無法預覽這個連結",
+                Foreground = palette.Warn,
+                FontSize = 15,
+                FontWeight = FontWeight.SemiBold
+            });
+            copy.Children.Add(new TextBlock
+            {
+                Text = entry.Error,
+                Foreground = palette.Gray,
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+        else
+        {
+            copy.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(entry.Title) ? "未知標題" : entry.Title,
+                Foreground = palette.Primary,
+                FontSize = 16,
+                FontWeight = FontWeight.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            copy.Children.Add(new TextBlock
+            {
+                Text = DescribePreviewEntry(entry),
+                Foreground = palette.Gray,
+                FontSize = 13,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        copy.Children.Add(new TextBlock
+        {
+            Text = TruncateMiddle(entry.Url, 68),
+            Foreground = palette.Gray,
+            FontSize = 12,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        grid.Children.Add(thumb);
+        Grid.SetColumn(copy, 1);
+        grid.Children.Add(copy);
+        return grid;
+    }
+
+    private static string DescribePreviewEntry(LinkPreviewEntry entry)
+    {
+        var parts = new List<string>();
+        parts.Add(YoutubeDownloadPolicy.IsYouTubeUrl(entry.Url) ? "YouTube" : "Bilibili");
+        parts.Add(entry.Kind switch
+        {
+            "playlist" => "播放清單",
+            "channel" => "頻道",
+            _ => "影片"
+        });
+        if (entry.DurationSeconds is { } seconds)
+        {
+            parts.Add(FormatDuration(seconds));
+        }
+        if (entry.ItemCount is { } count)
+        {
+            parts.Add($"{count} 支影片");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    private async Task LoadPreviewCardThumbnailAsync(
+        string url,
+        Image image,
+        TextBlock placeholder,
+        Border frame)
+    {
+        try
+        {
+            var referer = YoutubeDownloadPolicy.IsYouTubeUrl(url) ? null : "https://www.bilibili.com/";
+            var bytes = await AppHttp.GetBytesAsync(url, referer);
+            using var ms = new MemoryStream(bytes);
+            var bitmap = new Bitmap(ms);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                _shellPreviewThumbnails.Add(bitmap);
+                frame.Child = image;
+                image.Source = bitmap;
+                image.IsVisible = true;
+                placeholder.IsVisible = false;
+            });
+        }
+        catch
+        {
+            // The cover image is optional — the placeholder stays in place.
+        }
+    }
+
+    /// <summary>Read the metadata of every pasted link and show the preview cards.</summary>
+    private async Task StartLinkPreviewAsync()
+    {
+        if (_shellPreviewing)
+        {
+            return;
+        }
+
+        if (_shellUrlBox is not null)
+        {
+            _shellDraft = _shellUrlBox.Text ?? "";
+        }
+
+        var urls = ExtractHttpUrls(_shellDraft, _downloadPlaylist);
+        if (urls.Length == 0)
+        {
+            _shellWarning = "這看起來不是連結 — 請貼上完整網址";
+            _shellPhase = ShellPhase.Input;
+            RenderShell();
+            return;
+        }
+
+        foreach (var bitmap in _shellPreviewThumbnails)
+        {
+            bitmap.Dispose();
+        }
+        _shellPreviewThumbnails.Clear();
+        _linkPreviews = [];
+        _shellPreviewStatus = "";
+        _shellPreviewing = true;
+        _shellPhase = ShellPhase.Preview;
+        RenderShell();
+
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(45 * Math.Max(1, urls.Length)));
+        try
+        {
+            var entries = await BuildLinkPreviewsAsync(urls, (done, total) =>
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _shellPreviewStatus = $"正在預覽 {done} / {total}…";
+                    if (_shellPreviewStatusLine is not null)
+                    {
+                        _shellPreviewStatusLine.Text = _shellPreviewStatus;
+                    }
+                });
+            }, cancellation.Token);
+            if (_shellPhase != ShellPhase.Preview)
+            {
+                return;
+            }
+
+            _linkPreviews = entries;
+        }
+        catch (OperationCanceledException)
+        {
+            if (_shellPhase == ShellPhase.Preview)
+            {
+                _shellError = "預覽連結逾時，請稍後再試。";
+                _shellPhase = ShellPhase.Error;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_shellPhase == ShellPhase.Preview)
+            {
+                _shellError = ex.Message;
+                _shellPhase = ShellPhase.Error;
+            }
+        }
+        finally
+        {
+            _shellPreviewing = false;
+            if (_shellPhase == ShellPhase.Preview)
+            {
+                RenderShell();
+            }
+        }
     }
 
     private void BuildPicking(StackPanel page, ShellPalette palette)
@@ -795,7 +1104,21 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(0, 8, 0, 0)
         };
-        body.Children.Add(_shellProgressBar);
+        _shellProgressPercent = new TextBlock
+        {
+            Text = _shellProcessing ? "100%" : $"{_shellPercent:0}%",
+            Foreground = palette.Primary,
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            MinWidth = 44,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var barRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+        barRow.Children.Add(_shellProgressBar);
+        Grid.SetColumn(_shellProgressPercent, 1);
+        barRow.Children.Add(_shellProgressPercent);
+        body.Children.Add(barRow);
         var metaRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -816,7 +1139,7 @@ public sealed partial class MainWindow
 
         _shellProgressMeta = new TextBlock
         {
-            Text = _shellProcessing ? "正在合併或轉檔…" : _shellPercent <= 0 ? "開始寫入檔案" : $"{_shellPercent:0}%   {_shellSpeed}",
+            Text = BuildProgressMetaText(),
             Foreground = palette.Gray,
             FontSize = 13,
             VerticalAlignment = VerticalAlignment.Center
@@ -1630,6 +1953,7 @@ public sealed partial class MainWindow
         _shellDownloadLabel = choice.Label;
         _shellPercent = 0;
         _shellSpeed = "";
+        _shellEta = "";
         _shellProcessing = false;
         _shellCancelRequested = false;
         _shellBatchPosition = null;
@@ -2185,7 +2509,7 @@ public sealed partial class MainWindow
         }
     };
 
-    private void NotifyShellProgress(double percent, string speed)
+    private void NotifyShellProgress(double percent, string speed, TimeSpan? eta)
     {
         Dispatcher.UIThread.Post(() =>
         {
@@ -2196,6 +2520,7 @@ public sealed partial class MainWindow
 
             _shellPercent = percent;
             _shellSpeed = speed;
+            _shellEta = eta is { } remaining ? DownloadProgress.FormatEta(remaining) : "";
             try
             {
                 if (_shellProgressBar is not null)
@@ -2203,9 +2528,14 @@ public sealed partial class MainWindow
                     _shellProgressBar.Value = percent;
                 }
 
+                if (_shellProgressPercent is not null)
+                {
+                    _shellProgressPercent.Text = $"{percent:0}%";
+                }
+
                 if (_shellProgressMeta is not null)
                 {
-                    _shellProgressMeta.Text = $"{percent:0}%   {speed}";
+                    _shellProgressMeta.Text = BuildProgressMetaText();
                 }
             }
             catch
@@ -2213,6 +2543,33 @@ public sealed partial class MainWindow
                 // The window can close while yt-dlp is still writing progress.
             }
         });
+    }
+
+    /// <summary>Speed and estimated remaining time under the progress bar.</summary>
+    private string BuildProgressMetaText()
+    {
+        if (_shellProcessing)
+        {
+            return "正在合併或轉檔…";
+        }
+
+        if (_shellPercent <= 0)
+        {
+            return "準備下載…";
+        }
+
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_shellSpeed))
+        {
+            parts.Add(_shellSpeed);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_shellEta))
+        {
+            parts.Add($"剩餘 {_shellEta}");
+        }
+
+        return parts.Count > 0 ? string.Join("   ", parts) : "下載中…";
     }
 
     private void NotifyShellProcessing()

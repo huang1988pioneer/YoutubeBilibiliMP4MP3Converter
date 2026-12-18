@@ -185,6 +185,9 @@ try
 
     await PlaylistTests.RunAsync();
 
+    PreviewTests.Run();
+    Console.WriteLine("PASS: link preview and download progress tests");
+
     string[] batchUrls = [
         "https://www.youtube.com/watch?v=iCSJzOwJA18",
         "https://www.youtube.com/watch?v=cevOKkYWqHU",
