@@ -123,7 +123,8 @@ internal static class PlaylistReader
                         skipped++;
                         continue;
                     }
-                    items.Add(new($"https://www.bilibili.com/video/{id}", Text(video, "title") ?? id, Duration(video)));
+                    items.Add(new($"https://www.bilibili.com/video/{id}", Text(video, "title") ?? id, Duration(video),
+                        ThumbnailUrl: Cover(video)));
                 }
             }
 
@@ -151,7 +152,7 @@ internal static class PlaylistReader
                 var name = Text(meta, "name") ?? id.ToString();
                 var count = meta.GetProperty("total").GetInt32();
                 if (count > 0)
-                    items.Add(new(url, name, VideoCount: count));
+                    items.Add(new(url, name, VideoCount: count, ThumbnailUrl: Cover(meta)));
                 else
                     skipped++;
             }
@@ -161,6 +162,52 @@ internal static class PlaylistReader
     private static string? Text(JsonElement entry, string name) =>
         entry.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() : null;
+
+    /// <summary>
+    /// The picture of one YouTube entry. A flat playlist lists the cover in every
+    /// size it knows; the largest one is used, and the plain cover takes over
+    /// when the source lists none.
+    /// </summary>
+    private static string YouTubeThumbnail(JsonElement entry, string id)
+    {
+        string? best = null;
+        var bestArea = 0L;
+        if (entry.TryGetProperty("thumbnails", out var list) && list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in list.EnumerateArray())
+            {
+                if (Text(item, "url") is not { } url)
+                    continue;
+                var area = Math.Max(1L, Number(item, "width") * Number(item, "height"));
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = url;
+                }
+            }
+        }
+
+        if (best is not null)
+            return best;
+        if (Text(entry, "thumbnail") is { Length: > 0 } single)
+            return single;
+        return $"https://i.ytimg.com/vi/{id}/hqdefault.jpg";
+    }
+
+    /// <summary>The cover of a Bilibili video or list, served over a secure link.</summary>
+    private static string? Cover(JsonElement entry)
+    {
+        var url = Text(entry, "pic") ?? Text(entry, "cover");
+        if (string.IsNullOrWhiteSpace(url))
+            return null;
+        if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            url = "https://" + url["http://".Length..];
+        return url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url : null;
+    }
+
+    private static long Number(JsonElement entry, string name) =>
+        entry.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
+            && value.TryGetInt64(out var number) ? number : 0;
 
     private static double? Duration(JsonElement entry) =>
         entry.TryGetProperty("duration", out var value) && value.ValueKind == JsonValueKind.Number

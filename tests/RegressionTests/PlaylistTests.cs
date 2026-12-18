@@ -21,7 +21,10 @@ internal static class PlaylistTests
 
         var youtube = PlaylistReader.ParseYouTube("""
             {"title":"Album","entries":[
-                {"id":"0123456789A","title":"First","duration":243},null,
+                {"id":"0123456789A","title":"First","duration":243,
+                 "thumbnails":[{"url":"https://i.ytimg.com/vi/0123456789A/hqdefault.jpg?sqp=small","width":168,"height":94},
+                               {"url":"https://i.ytimg.com/vi/0123456789A/hqdefault.jpg?sqp=large","width":336,"height":188}]},
+                null,
                 {"id":"0123456789B","title":"[Deleted video]"},
                 {"id":"0123456789C","availability":"private"},
                 {"id":"--option","url":"file:///invalid"},
@@ -34,6 +37,10 @@ internal static class PlaylistTests
             "Skip unavailable and duplicate entries");
         Check(tracks.Rows[0].Item.Duration == 243 && tracks.Rows[1].Item.Url == "https://www.youtube.com/watch?v=0123456789D",
             "Keep order and create individual YouTube links from video IDs");
+        Check(tracks.Rows[0].Item.ThumbnailUrl == "https://i.ytimg.com/vi/0123456789A/hqdefault.jpg?sqp=large",
+            "Use the largest cover the playlist lists");
+        Check(tracks.Rows[1].Item.ThumbnailUrl == "https://i.ytimg.com/vi/0123456789D/hqdefault.jpg",
+            "Fall back to the plain cover when the playlist lists none");
         tracks.Rows[0].Selected = false;
         Check(tracks.Selected.Single().OutputTemplate == "02 - %(title)s.%(ext)s", "Numbering survives deselection");
 
@@ -58,6 +65,9 @@ internal static class PlaylistTests
         var picker = new PlaylistSelection([directory], true);
         Check(picker.Rows.Length == 2 && picker.Selected.Length == 0 && picker.Rows[0].Item.VideoCount == 2,
             "Present both list types without automatically choosing an entire space");
+        Check(picker.Rows[0].Item.ThumbnailUrl == "https://i2.hdslb.com/bfs/archive/season.jpg"
+            && picker.Rows[1].Item.ThumbnailUrl == "https://i0.hdslb.com/bfs/archive/series.jpg",
+            "Keep the cover of every list");
         var season = PlaylistSource.Parse(directory.Items[0].Url)!;
         var series = PlaylistSource.Parse(directory.Items[1].Url)!;
         Check(season is { ListId: "9", Series: false } && series is { ListId: "10", Series: true },
@@ -67,6 +77,8 @@ internal static class PlaylistTests
         var selected = new PlaylistSelection([videos, extra], false, picker);
         Check(videos.Items.Count == 2 && videos.Items[1].Title == "Second" && extra.Title == "Series",
             "Read every archive page beyond the index previews");
+        Check(videos.Items[0].ThumbnailUrl == "https://i2.hdslb.com/bfs/archive/first.jpg",
+            "Keep the cover of every video");
         Check(selected.Selected.Length == 2 && selected.Duplicates == 1 && selected.Parent == picker,
             "Merge overlapping collections and retain the parent picker");
         try
@@ -95,12 +107,15 @@ internal static class PlaylistTests
             {
                 "/x/polymer/web-space/seasons_series_list?mid=123&page_num=1&page_size=20" => """
                     {"code":0,"data":{"items_lists":{"page":{"total":2,"page_size":20},
-                    "seasons_list":[{"meta":{"name":"Season","season_id":9,"total":2},"archives":[]}],
-                    "series_list":[{"meta":{"name":"Series","series_id":10,"total":1}}]}}}
+                    "seasons_list":[{"meta":{"name":"Season","season_id":9,"total":2,
+                        "cover":"http://i2.hdslb.com/bfs/archive/season.jpg"},"archives":[]}],
+                    "series_list":[{"meta":{"name":"Series","series_id":10,"total":1,
+                        "cover":"https://i0.hdslb.com/bfs/archive/series.jpg"}}]}}}
                     """,
                 "/x/polymer/web-space/seasons_archives_list?mid=123&season_id=9&page_num=1&page_size=30" => """
                     {"code":0,"data":{"page":{"total":2,"page_size":1},"meta":{"name":"Season"},
-                    "archives":[{"bvid":"BV1PLxv6gEpL","title":"First","duration":42}]}}
+                    "archives":[{"bvid":"BV1PLxv6gEpL","title":"First","duration":42,
+                        "pic":"http://i2.hdslb.com/bfs/archive/first.jpg"}]}}
                     """,
                 "/x/polymer/web-space/seasons_archives_list?mid=123&season_id=9&page_num=2&page_size=30" => """
                     {"code":0,"data":{"page":{"total":2,"page_size":1},

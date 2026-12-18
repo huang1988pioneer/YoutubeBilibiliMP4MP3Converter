@@ -180,7 +180,7 @@ public sealed partial class MainWindow
         }
         RefreshCount();
 
-        var content = new StackPanel { Spacing = 3 };
+        var content = new StackPanel { Spacing = 6 };
         string? lastGroup = null;
         foreach (var row in selection.VisibleRows)
         {
@@ -195,7 +195,8 @@ public sealed partial class MainWindow
                 });
             }
             var item = row.Item;
-            var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10 };
+            var line = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = 12 };
+            line.Children.Add(BuildPlaylistThumbnail(item, palette));
             var check = BindCheck(palette, $"{row.Number}   {item.Title}", row.Selected, value =>
             {
                 if (row.Selected == value)
@@ -205,14 +206,16 @@ public sealed partial class MainWindow
                 RefreshCount();
             });
             check.HorizontalAlignment = HorizontalAlignment.Stretch;
+            check.VerticalAlignment = VerticalAlignment.Center;
             Avalonia.Automation.AutomationProperties.SetName(check, item.Title);
+            Grid.SetColumn(check, 1);
             line.Children.Add(check);
             var meta = new TextBlock
             {
                 Text = item.VideoCount is int total ? $"{total} 支" : item.Duration != null ? FormatDuration(item.Duration) : "",
                 FontSize = 13, Foreground = palette.Gray, VerticalAlignment = VerticalAlignment.Center
             };
-            Grid.SetColumn(meta, 1);
+            Grid.SetColumn(meta, 2);
             line.Children.Add(meta);
             content.Children.Add(line);
         }
