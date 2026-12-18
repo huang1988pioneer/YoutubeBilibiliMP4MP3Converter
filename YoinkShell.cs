@@ -207,7 +207,7 @@ public sealed partial class MainWindow
             _formatCards.Clear();
             _shellPreviewVersion++;
             _shellPreviewFrame = null;
-            ClearResultThumbnails();
+            ClearResultThumbnails(keepDownloads: _shellPhase is ShellPhase.Downloading or ShellPhase.Done or ShellPhase.Error);
 
             ApplyShellTheme();
             var palette = CurrentPalette();
@@ -1082,12 +1082,10 @@ public sealed partial class MainWindow
         return mark < 0 ? "" : "約 " + label[(mark + 1)..].Trim();
     }
 
-    private void BuildDownloading(StackPanel page, ShellPalette palette)
+    private Control DownloadDetails(ShellPalette palette, string title, TextBlock detail, CoverArt? cover)
     {
-        var title = _activeDownload?.Attempt?.Title ?? _activeDownload?.Title ?? _parsedInfo?.Title ?? "正在儲存";
-        var body = new StackPanel { Spacing = 8 };
-        body.Children.Add(Eyebrow(_shellBatchPosition ?? "下載中", palette));
-        body.Children.Add(new TextBlock
+        var text = new StackPanel { Spacing = 4 };
+        text.Children.Add(new TextBlock
         {
             Text = title,
             Foreground = palette.Primary,
@@ -1095,13 +1093,25 @@ public sealed partial class MainWindow
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap
         });
-        body.Children.Add(new TextBlock
+        text.Children.Add(detail);
+        return WithResultThumbnail(text, cover, VerticalAlignment.Top);
+    }
+
+    private void BuildDownloading(StackPanel page, ShellPalette palette)
+    {
+        var title = _activeDownload?.Title ?? _parsedInfo?.Title ?? "正在儲存";
+        var body = new StackPanel { Spacing = 8 };
+        body.Children.Add(Eyebrow(_shellBatchPosition ?? "下載中", palette));
+        var format = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(_shellDownloadLabel) ? "準備檔案" : FriendlyChoiceLabel(_shellDownloadLabel),
             Foreground = palette.Gray,
             FontSize = 13,
             TextWrapping = TextWrapping.Wrap
-        });
+        };
+        var thumbnail = _activeDownload is null ? _parsedInfo?.ThumbnailUrl : _activeDownload.ThumbnailUrl;
+        body.Children.Add(DownloadDetails(palette, title, format,
+            thumbnail is null ? null : new CoverArt(thumbnail, null)));
         _shellProgressBar = new ProgressBar
         {
             Minimum = 0,
@@ -1166,13 +1176,6 @@ public sealed partial class MainWindow
             AddFailureLink(body, palette, last);
         }
         page.Children.Add(SurfaceCard(palette, body));
-        AddDownloadCover(page, palette, _activeDownload);
-    }
-
-    private void AddDownloadCover(StackPanel page, ShellPalette palette, DownloadItemView? item)
-    {
-        if (item != null && BuildPreviewImage(palette, item.ThumbnailUrl, item.Url) is { } cover)
-            page.Children.Add(cover);
     }
 
     private void AddFailureLink(StackPanel row, ShellPalette palette, DownloadFailure failure)
@@ -1326,7 +1329,17 @@ public sealed partial class MainWindow
             OpenFinishedFile();
             e.Handled = true;
         };
-        body.Children.Add(pathText);
+        if (_shellDoneItems is [var single])
+        {
+            var title = single.Title == single.Url || string.IsNullOrWhiteSpace(single.Title)
+                ? IoPath.GetFileNameWithoutExtension(single.OutputPath) ?? "影片" : single.Title;
+            body.Children.Add(DownloadDetails(palette, title, pathText,
+                new CoverArt(single.ThumbnailUrl, single.OutputPath)));
+        }
+        else
+        {
+            body.Children.Add(pathText);
+        }
 
         AddFailureReport(body, palette);
         var actions = new WrapPanel { ItemSpacing = 10, LineSpacing = 8, Margin = new Thickness(0, 10, 0, 0) };
@@ -1347,8 +1360,6 @@ public sealed partial class MainWindow
             }
         }
         page.Children.Add(SurfaceCard(palette, body));
-        if (_shellDoneItems.Count == 1)
-            AddDownloadCover(page, palette, _shellDoneItems[0]);
     }
 
     private void BuildError(StackPanel page, ShellPalette palette)
@@ -2376,9 +2387,7 @@ public sealed partial class MainWindow
             return null;
         }
 
-        var belowCard = _shellPhase is ShellPhase.Downloading or ShellPhase.Done;
         var cached = CachedPreview(url);
-        var bounds = PreviewBounds(cached?.PixelSize, belowCard);
         var image = new Image
         {
             Stretch = Stretch.Uniform,
@@ -2388,29 +2397,23 @@ public sealed partial class MainWindow
         };
         _shellPreviewFrame = new Border
         {
-            IsVisible = !belowCard || cached != null,
-            Height = bounds.Height,
-            MaxWidth = bounds.Width,
-            HorizontalAlignment = belowCard ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
-            Margin = belowCard ? new Thickness(0, 16, 0, 0) : new Thickness(0, 0, 0, 12),
-            CornerRadius = new CornerRadius(belowCard ? 10 : 18),
+            Height = FormatPreviewHeight(cached?.PixelSize),
+            Margin = new Thickness(0, 0, 0, 12),
+            CornerRadius = new CornerRadius(18),
             ClipToBounds = true,
             Background = palette.Track,
             Child = image
         };
         if (cached == null)
-            _ = LoadShellPreviewAsync(url, mediaUrl, image, belowCard);
+            _ = LoadShellPreviewAsync(url, mediaUrl, image);
         return _shellPreviewFrame;
     }
 
-    internal static Size PreviewBounds(PixelSize? pixels, bool compact)
+    internal static double FormatPreviewHeight(PixelSize? pixels)
     {
-        var width = compact ? 320 : StageWidth;
         if (pixels is not { Width: > 0, Height: > 0 } size)
-            return new Size(width, Math.Round(width * 9 / 16));
-
-        var height = Math.Round(width * size.Height / size.Width);
-        return new Size(width, compact ? Math.Clamp(height, 1, 180) : Math.Clamp(height, 120, 420));
+            return Math.Round(StageWidth * 9 / 16);
+        return Math.Clamp(Math.Round(StageWidth * size.Height / size.Width), 120, 420);
     }
 
     private double MaxClientHeight()
@@ -2488,7 +2491,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadShellPreviewAsync(string url, string mediaUrl, Image image, bool compact)
+    private async Task LoadShellPreviewAsync(string url, string mediaUrl, Image image)
     {
         var version = Interlocked.Increment(ref _shellPreviewVersion);
         try
@@ -2519,7 +2522,7 @@ public sealed partial class MainWindow
                 if (_shellPreviewFrame is not null)
                 {
                     _shellPreviewFrame.IsVisible = true;
-                    _shellPreviewFrame.Height = PreviewBounds(bitmap.PixelSize, compact).Height;
+                    _shellPreviewFrame.Height = FormatPreviewHeight(bitmap.PixelSize);
                 }
 
                 if (_shellLayoutRoot is not null)

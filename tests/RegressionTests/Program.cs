@@ -37,14 +37,11 @@ try
     }
     Console.WriteLine("PASS: noisy and stalled metadata probes");
 
-    foreach (var pixels in new Avalonia.PixelSize?[] { null, new(1920, 1080), new(1080, 1920), new(800, 800) })
-        AssertTrue(MainWindow.PreviewBounds(pixels, compact: true) == new Avalonia.Size(320, 180),
-            "Download and completion previews must fit a 320 by 180 frame");
-    AssertTrue(MainWindow.PreviewBounds(new Avalonia.PixelSize(2560, 1080), compact: true)
-        == new Avalonia.Size(320, 135), "Wide covers should only use the height they need");
-    AssertTrue(MainWindow.PreviewBounds(new Avalonia.PixelSize(1920, 1080), compact: false)
-        == new Avalonia.Size(816, 420), "Keep the format picker preview at its original size");
-    Console.WriteLine("PASS: compact download and completion previews");
+    AssertTrue(MainWindow.ResultThumbnailSize == new Avalonia.Size(88, 50),
+        "Download, single and batch results must share the same thumbnail size");
+    AssertTrue(MainWindow.FormatPreviewHeight(new Avalonia.PixelSize(1920, 1080)) == 420,
+        "Keep the format picker preview at its original size");
+    Console.WriteLine("PASS: inline download and completion thumbnail dimensions");
 
     // Regression: an installed/empty Chrome directory is not a usable cookie source.
     Directory.CreateDirectory(Path.Combine(local, "Google", "Chrome", "User Data"));

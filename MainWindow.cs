@@ -6713,7 +6713,19 @@ public sealed partial class MainWindow : Window
         var line = DecodeProcessText(bytes.ToArray());
         if (line.StartsWith(DownloadAttempt.TitlePrefix, StringComparison.Ordinal))
         {
-            item?.Attempt?.Record(line);
+            if (item?.Attempt is not { } attempt) return;
+            attempt.Record(line);
+            // Keep the resolved title after the attempt is cleared, even when the file was renamed.
+            if (attempt.Title is { Length: > 0 } title)
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (item.Title == title) return;
+                    item.SetTitle(title);
+                    if (_activeDownload == item && _shellPhase == ShellPhase.Downloading)
+                        RenderShell();
+                });
+            }
             return;
         }
         if (line.StartsWith(DownloadAttempt.ThumbnailPrefix, StringComparison.Ordinal))
@@ -7437,7 +7449,7 @@ public sealed partial class MainWindow : Window
         private readonly Border _root;
         private string? _outputPath;
 
-        public string Title { get; }
+        public string Title { get; private set; }
         public string Url { get; }
         public string Format { get; }
         public string Quality { get; }
@@ -7647,6 +7659,12 @@ public sealed partial class MainWindow : Window
                 }
             }, DispatcherPriority.Background);
             OnStateChanged?.Invoke();
+        }
+
+        public void SetTitle(string title)
+        {
+            Title = title;
+            _titleText.Text = title;
         }
 
         public void ResetForRetry()

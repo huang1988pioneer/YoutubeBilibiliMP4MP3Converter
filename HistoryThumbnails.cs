@@ -8,18 +8,21 @@ namespace YoutubeOrBilibiliMP3Converter;
 
 public sealed partial class MainWindow
 {
+    internal static readonly Size ResultThumbnailSize = new(88, 50);
     private readonly SemaphoreSlim _thumbnailReaders = new(3);
     private readonly List<Bitmap> _resultBitmaps = [];
+    private readonly Dictionary<string, Bitmap> _downloadThumbnails = new(StringComparer.Ordinal);
     private CancellationTokenSource? _thumbnailLoading;
 
-    private Control WithResultThumbnail(Control text, CoverArt? result)
+    private Control WithResultThumbnail(Control text, CoverArt? result,
+        VerticalAlignment alignment = VerticalAlignment.Center)
     {
         if (result == null) return text;
         var image = new Image { Stretch = Stretch.UniformToFill };
         var frame = new Border
         {
-            Width = 88, Height = 50, CornerRadius = new CornerRadius(6),
-            Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center,
+            Width = ResultThumbnailSize.Width, Height = ResultThumbnailSize.Height, CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = alignment,
             ClipToBounds = true, IsVisible = false, Child = image
         };
         var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
@@ -27,8 +30,8 @@ public sealed partial class MainWindow
         Grid.SetColumn(text, 1);
         text.VerticalAlignment = VerticalAlignment.Center;
         content.Children.Add(text);
-        // A cached playlist or progress image is owned by its original loader.
-        if (result.ThumbnailUrl is { } url && CachedPreview(url) is { } cached)
+        if (result.ThumbnailUrl is { } url &&
+            (CachedPreview(url) ?? _downloadThumbnails.GetValueOrDefault(url)) is { } cached)
         {
             image.Source = cached;
             frame.IsVisible = true;
@@ -53,7 +56,10 @@ public sealed partial class MainWindow
                 if (bytes == null || token.IsCancellationRequested) return;
                 using var stream = new MemoryStream(bytes);
                 var bitmap = Bitmap.DecodeToWidth(stream, 192);
-                _resultBitmaps.Add(bitmap);
+                // Reuse the small progress image on completion, even if the URL expires.
+                if (_shellPhase != ShellPhase.Downloading || result.ThumbnailUrl is not { } url ||
+                    !_downloadThumbnails.TryAdd(url, bitmap))
+                    _resultBitmaps.Add(bitmap);
                 image.Source = bitmap;
                 frame.IsVisible = true;
             }
@@ -68,12 +74,17 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ClearResultThumbnails()
+    private void ClearResultThumbnails(bool keepDownloads = false)
     {
         _thumbnailLoading?.Cancel();
         _thumbnailLoading?.Dispose();
         _thumbnailLoading = null;
         foreach (var bitmap in _resultBitmaps) bitmap.Dispose();
         _resultBitmaps.Clear();
+        if (!keepDownloads)
+        {
+            foreach (var bitmap in _downloadThumbnails.Values) bitmap.Dispose();
+            _downloadThumbnails.Clear();
+        }
     }
 }
