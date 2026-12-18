@@ -111,7 +111,7 @@ public sealed partial class MainWindow
     private CancellationTokenSource? _toolUpdate;
     private (bool Success, string Message)? _ytDlpUpdateResult;
     private string? _shellDonePath;
-    private DownloadItemView? _shellDoneCover;
+    private IReadOnlyList<DownloadItemView> _shellDoneItems = [];
     private string? _shellClipboardUrl;
     private string _shellSpeed = "";
     private string _shellDownloadLabel = "";
@@ -169,7 +169,7 @@ public sealed partial class MainWindow
             _shellSpinTimer.Stop();
             _shellPreviewVersion++;
             _shellPreviewBitmap?.Dispose();
-            ClearHistoryThumbnails();
+            ClearResultThumbnails();
         };
 
         RenderShell();
@@ -207,7 +207,7 @@ public sealed partial class MainWindow
             _formatCards.Clear();
             _shellPreviewVersion++;
             _shellPreviewFrame = null;
-            ClearHistoryThumbnails();
+            ClearResultThumbnails();
 
             ApplyShellTheme();
             var palette = CurrentPalette();
@@ -1225,29 +1225,25 @@ public sealed partial class MainWindow
         row.Children.Add(error);
     }
 
-    private void AddFailureRows(StackPanel body, ShellPalette palette, IEnumerable<DownloadFailure> failures,
-        ConversionHistory.Result? history = null)
+    private void AddFailureRow(StackPanel body, ShellPalette palette, DownloadFailure failure, CoverArt? cover = null)
     {
-        foreach (var failure in failures)
+        var row = new StackPanel { Spacing = 5 };
+        row.Children.Add(new SelectableTextBlock
         {
-            var row = new StackPanel { Spacing = 5 };
-            row.Children.Add(new SelectableTextBlock
-            {
-                Text = failure.Heading, Foreground = palette.Primary, FontSize = 16,
-                FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
-            });
-            AddFailureLink(row, palette, failure);
-            row.Children.Add(new SelectableTextBlock
-            {
-                Text = failure.Reason, Foreground = palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap
-            });
-            body.Children.Add(new Border
-            {
-                BorderBrush = palette.Warn, BorderThickness = new Thickness(3, 0, 0, 0),
-                Background = palette.Background, Padding = new Thickness(14, 10),
-                Child = WithHistoryThumbnail(row, history)
-            });
-        }
+            Text = failure.Heading, Foreground = palette.Primary, FontSize = 16,
+            FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap
+        });
+        AddFailureLink(row, palette, failure);
+        row.Children.Add(new SelectableTextBlock
+        {
+            Text = failure.Reason, Foreground = palette.Warn, FontSize = 14, TextWrapping = TextWrapping.Wrap
+        });
+        body.Children.Add(new Border
+        {
+            BorderBrush = palette.Warn, BorderThickness = new Thickness(3, 0, 0, 0),
+            Background = palette.Background, Padding = new Thickness(14, 10),
+            Child = WithResultThumbnail(row, cover)
+        });
     }
 
     private void AddFailureReport(StackPanel body, ShellPalette palette)
@@ -1276,8 +1272,15 @@ public sealed partial class MainWindow
                 }));
             }
             body.Children.Add(header);
+            foreach (var item in _shellDoneItems)
+            {
+                if (item.Failure is { } failure)
+                    AddFailureRow(body, palette, failure, new CoverArt(item.ThumbnailUrl, null, failure.Url));
+            }
+            return;
         }
-        AddFailureRows(body, palette, _shellFailures);
+        foreach (var failure in _shellFailures)
+            AddFailureRow(body, palette, failure);
     }
 
     private void BuildDone(StackPanel page, ShellPalette palette)
@@ -1330,8 +1333,22 @@ public sealed partial class MainWindow
         actions.Children.Add(PrimaryButton(palette, _shellBatchSummary is null ? "開啟檔案" : "開啟輸出資料夾", OpenFinishedFile));
         actions.Children.Add(GhostButton(palette, "再轉一支", () => ShowInput(clear: true)));
         body.Children.Add(actions);
+        if (_shellDoneItems.Count > 1)
+        {
+            body.Children.Add(SectionLabel("已完成的檔案", palette));
+            foreach (var item in _shellDoneItems)
+            {
+                if (item.State != DownloadState.Completed || item.OutputPath is not { } file)
+                    continue;
+
+                body.Children.Add(ClickLine(palette, IoPath.GetFileName(file),
+                    $"{item.Position}  ·  {item.Format}  ·  開啟檔案",
+                    () => OpenMediaFile(file, item.Format), new CoverArt(item.ThumbnailUrl, file)));
+            }
+        }
         page.Children.Add(SurfaceCard(palette, body));
-        AddDownloadCover(page, palette, _shellDoneCover);
+        if (_shellDoneItems.Count == 1)
+            AddDownloadCover(page, palette, _shellDoneItems[0]);
     }
 
     private void BuildError(StackPanel page, ShellPalette palette)
@@ -1482,12 +1499,13 @@ public sealed partial class MainWindow
         foreach (var result in _history.Results)
         {
             var time = result.Time.ToLocalTime().ToString("yyyy/MM/dd HH:mm");
+            var cover = new CoverArt(result.ThumbnailUrl, result.OutputPath, result.Failure?.Url);
             if (result.Failure is { } failure)
-                AddFailureRows(body, palette, [failure with { Number = $"{time} · 失敗 · {failure.Number}" }], result);
+                AddFailureRow(body, palette, failure with { Number = $"{time} · 失敗 · {failure.Number}" }, cover);
             else if (result.OutputPath is { } path)
                 body.Children.Add(ClickLine(palette, IoPath.GetFileNameWithoutExtension(path),
                     $"{time}  ·  完成  ·  {result.Format}  ·  {ShortenHome(path)}",
-                    () => OpenMediaFile(path, result.Format), result));
+                    () => OpenMediaFile(path, result.Format), cover));
         }
 
         if (_shellUrlHistory.Count > 0)
@@ -1977,7 +1995,7 @@ public sealed partial class MainWindow
         _shellCancelRequested = false;
         _shellBatchPosition = null;
         _shellBatchSummary = null;
-        _shellDoneCover = null;
+        _shellDoneItems = [];
         _shellFailures.Clear();
         if (choice.Kind == "audio")
         {
@@ -2013,6 +2031,8 @@ public sealed partial class MainWindow
             return;
         }
 
+        // Keep this run in input order, independent of the bounded, newest-first history.
+        _shellDoneItems = items;
         var item = items[0];
         var completed = items.Count(entry => entry.State == DownloadState.Completed);
         if (items.Count > 1)
@@ -2024,8 +2044,6 @@ public sealed partial class MainWindow
         if (completed > 0)
         {
             _shellDonePath = items.Count > 1 || string.IsNullOrWhiteSpace(item.OutputPath) ? _outputBox.Text : item.OutputPath;
-            _shellDoneCover = items.LastOrDefault(entry =>
-                entry.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(entry.ThumbnailUrl));
             _shellPhase = ShellPhase.Done;
         }
         else if (_shellFailures.Count == 0 && item.State == DownloadState.Cancelled)
@@ -2172,6 +2190,7 @@ public sealed partial class MainWindow
 
         _shellError = null;
         _shellFailures.Clear();
+        _shellDoneItems = [];
         _playlist = null;
         _shellPhase = ShellPhase.Input;
         RenderShell();
@@ -2347,6 +2366,9 @@ public sealed partial class MainWindow
         }
     }
 
+    private Bitmap? CachedPreview(string url) =>
+        _shellPreviewUrl == url ? _shellPreviewBitmap : _playlistThumbnails.GetValueOrDefault(url);
+
     private Control? BuildPreviewImage(ShellPalette palette, string? url, string mediaUrl)
     {
         if (string.IsNullOrWhiteSpace(url))
@@ -2355,7 +2377,8 @@ public sealed partial class MainWindow
         }
 
         var belowCard = _shellPhase is ShellPhase.Downloading or ShellPhase.Done;
-        var cached = _shellPreviewUrl == url ? _shellPreviewBitmap : _playlistThumbnails.GetValueOrDefault(url);
+        var cached = CachedPreview(url);
+        var bounds = PreviewBounds(cached?.PixelSize, belowCard);
         var image = new Image
         {
             Stretch = Stretch.Uniform,
@@ -2366,29 +2389,28 @@ public sealed partial class MainWindow
         _shellPreviewFrame = new Border
         {
             IsVisible = !belowCard || cached != null,
-            Height = ThumbnailHeight(cached),
-            MaxHeight = _shellPhase == ShellPhase.Done ? 330 : double.PositiveInfinity,
-            HorizontalAlignment = _shellPhase == ShellPhase.Done ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
+            Height = bounds.Height,
+            MaxWidth = bounds.Width,
+            HorizontalAlignment = belowCard ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
             Margin = belowCard ? new Thickness(0, 16, 0, 0) : new Thickness(0, 0, 0, 12),
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = new CornerRadius(belowCard ? 10 : 18),
             ClipToBounds = true,
             Background = palette.Track,
             Child = image
         };
         if (cached == null)
-            _ = LoadShellPreviewAsync(url, mediaUrl, image);
+            _ = LoadShellPreviewAsync(url, mediaUrl, image, belowCard);
         return _shellPreviewFrame;
     }
 
-    private static double ThumbnailHeight(Bitmap? bitmap)
+    internal static Size PreviewBounds(PixelSize? pixels, bool compact)
     {
-        if (bitmap is null || bitmap.PixelSize.Width <= 0 || bitmap.PixelSize.Height <= 0)
-        {
-            return Math.Round(StageWidth * 9 / 16.0);
-        }
+        var width = compact ? 320 : StageWidth;
+        if (pixels is not { Width: > 0, Height: > 0 } size)
+            return new Size(width, Math.Round(width * 9 / 16));
 
-        var height = StageWidth * bitmap.PixelSize.Height / bitmap.PixelSize.Width;
-        return Math.Clamp(Math.Round(height), 120, 420);
+        var height = Math.Round(width * size.Height / size.Width);
+        return new Size(width, compact ? Math.Clamp(height, 1, 180) : Math.Clamp(height, 120, 420));
     }
 
     private double MaxClientHeight()
@@ -2466,7 +2488,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadShellPreviewAsync(string url, string mediaUrl, Image image)
+    private async Task LoadShellPreviewAsync(string url, string mediaUrl, Image image, bool compact)
     {
         var version = Interlocked.Increment(ref _shellPreviewVersion);
         try
@@ -2497,7 +2519,7 @@ public sealed partial class MainWindow
                 if (_shellPreviewFrame is not null)
                 {
                     _shellPreviewFrame.IsVisible = true;
-                    _shellPreviewFrame.Height = ThumbnailHeight(bitmap);
+                    _shellPreviewFrame.Height = PreviewBounds(bitmap.PixelSize, compact).Height;
                 }
 
                 if (_shellLayoutRoot is not null)
@@ -2989,7 +3011,7 @@ public sealed partial class MainWindow
     }
 
     private Control ClickLine(ShellPalette palette, string title, string meta, Action onClick,
-        ConversionHistory.Result? history = null)
+        CoverArt? cover = null)
     {
         var stack = new StackPanel { Spacing = 2 };
         stack.Children.Add(new TextBlock
@@ -3021,7 +3043,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Cursor = new Cursor(StandardCursorType.Hand),
-            Content = WithHistoryThumbnail(stack, history)
+            Content = WithResultThumbnail(stack, cover)
         };
         Avalonia.Automation.AutomationProperties.SetName(row, title);
         row.Click += (_, _) => onClick();

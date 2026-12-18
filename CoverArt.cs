@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace YoutubeOrBilibiliMP3Converter;
 
-internal static class CoverArt
+internal sealed record CoverArt(string? ThumbnailUrl, string? OutputPath, string? FailureUrl = null)
 {
     public static string? WebUrl(string? value)
     {
@@ -32,10 +32,10 @@ internal static class CoverArt
 
     // Older history entries stored only the local path. Read the source tag written
     // by yt-dlp, never infer the relationship from ordering or similar filenames.
-    public static async Task<byte[]?> ReadHistoryAsync(ConversionHistory.Result result, CancellationToken token)
+    public async Task<byte[]?> ReadAsync(CancellationToken token)
     {
-        var url = WebUrl(result.ThumbnailUrl) ?? YouTubeCover(result.Failure?.Url);
-        if (url == null && result.OutputPath is { } path && File.Exists(path)
+        var url = WebUrl(ThumbnailUrl) ?? YouTubeCover(FailureUrl);
+        if (url == null && OutputPath is { } path && File.Exists(path)
             && ToolLocator.FindExecutable("ffprobe") is { } probe)
         {
             var start = ToolProcess.Create(probe, "-v", "error", "-protocol_whitelist", "file",
