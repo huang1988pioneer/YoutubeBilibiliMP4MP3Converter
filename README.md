@@ -2,9 +2,11 @@
 
 Avalonia 桌面應用：將 **YouTube** 或 **Bilibili** 影片網址轉換成 **MP4 / MP3**（本機使用 `yt-dlp` + `ffmpeg`）。
 
-工作台預設採用淺色主題。右上角可切換深色或跟隨系統，程式會記住選擇。
+[![60 秒宣傳影片，介紹 YouTube 與 Bilibili 影音轉換工作台](docs/images/promo-zh-TW.png)](https://raw.githubusercontent.com/huang1988pioneer/YoutubeBilibiliMP4MP3Converter/main/docs/media/promo-zh-TW-60s.mp4)
 
-![淺色主題的影音轉換工作台](docs/images/converter-workspace.png)
+[觀看 60 秒宣傳影片](https://raw.githubusercontent.com/huang1988pioneer/YoutubeBilibiliMP4MP3Converter/main/docs/media/promo-zh-TW-60s.mp4) · 繁體中文，1080p，示範連結預覽、選擇格式、批次下載與轉換紀錄。
+
+[工作台](docs/images/converter-workspace.png)預設採用淺色主題。右上角可切換深色或跟隨系統，程式會記住選擇。
 
 ## 功能
 
