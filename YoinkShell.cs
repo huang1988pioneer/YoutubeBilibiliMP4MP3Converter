@@ -111,6 +111,7 @@ public sealed partial class MainWindow
     private CancellationTokenSource? _toolUpdate;
     private (bool Success, string Message)? _ytDlpUpdateResult;
     private string? _shellDonePath;
+    private DownloadItemView? _shellDoneCover;
     private string? _shellClipboardUrl;
     private string _shellSpeed = "";
     private string _shellDownloadLabel = "";
@@ -1165,7 +1166,12 @@ public sealed partial class MainWindow
             AddFailureLink(body, palette, last);
         }
         page.Children.Add(SurfaceCard(palette, body));
-        if (_activeDownload is { } item && BuildPreviewImage(palette, item.ThumbnailUrl, item.Url) is { } cover)
+        AddDownloadCover(page, palette, _activeDownload);
+    }
+
+    private void AddDownloadCover(StackPanel page, ShellPalette palette, DownloadItemView? item)
+    {
+        if (item != null && BuildPreviewImage(palette, item.ThumbnailUrl, item.Url) is { } cover)
             page.Children.Add(cover);
     }
 
@@ -1325,6 +1331,7 @@ public sealed partial class MainWindow
         actions.Children.Add(GhostButton(palette, "再轉一支", () => ShowInput(clear: true)));
         body.Children.Add(actions);
         page.Children.Add(SurfaceCard(palette, body));
+        AddDownloadCover(page, palette, _shellDoneCover);
     }
 
     private void BuildError(StackPanel page, ShellPalette palette)
@@ -1970,6 +1977,7 @@ public sealed partial class MainWindow
         _shellCancelRequested = false;
         _shellBatchPosition = null;
         _shellBatchSummary = null;
+        _shellDoneCover = null;
         _shellFailures.Clear();
         if (choice.Kind == "audio")
         {
@@ -2016,6 +2024,8 @@ public sealed partial class MainWindow
         if (completed > 0)
         {
             _shellDonePath = items.Count > 1 || string.IsNullOrWhiteSpace(item.OutputPath) ? _outputBox.Text : item.OutputPath;
+            _shellDoneCover = items.LastOrDefault(entry =>
+                entry.State == DownloadState.Completed && !string.IsNullOrWhiteSpace(entry.ThumbnailUrl));
             _shellPhase = ShellPhase.Done;
         }
         else if (_shellFailures.Count == 0 && item.State == DownloadState.Cancelled)
@@ -2344,7 +2354,7 @@ public sealed partial class MainWindow
             return null;
         }
 
-        var downloading = _shellPhase == ShellPhase.Downloading;
+        var belowCard = _shellPhase is ShellPhase.Downloading or ShellPhase.Done;
         var cached = _shellPreviewUrl == url ? _shellPreviewBitmap : _playlistThumbnails.GetValueOrDefault(url);
         var image = new Image
         {
@@ -2355,9 +2365,11 @@ public sealed partial class MainWindow
         };
         _shellPreviewFrame = new Border
         {
-            IsVisible = !downloading || cached != null,
+            IsVisible = !belowCard || cached != null,
             Height = ThumbnailHeight(cached),
-            Margin = downloading ? new Thickness(0, 16, 0, 0) : new Thickness(0, 0, 0, 12),
+            MaxHeight = _shellPhase == ShellPhase.Done ? 330 : double.PositiveInfinity,
+            HorizontalAlignment = _shellPhase == ShellPhase.Done ? HorizontalAlignment.Center : HorizontalAlignment.Stretch,
+            Margin = belowCard ? new Thickness(0, 16, 0, 0) : new Thickness(0, 0, 0, 12),
             CornerRadius = new CornerRadius(18),
             ClipToBounds = true,
             Background = palette.Track,
