@@ -4914,11 +4914,12 @@ public sealed partial class MainWindow : Window
         {
             var url = urls[i];
             var row = selection?[i];
-            var title = row != null
-                ? row.Item.Title
-                : _parsedInfo is not null && (UrlsLikelySameVideo(_parsedInfo.Url, url)
-                    || UrlsLikelySameVideo(_parsedInfo.WebpageUrl, url))
-                    ? _parsedInfo.Title : url;
+            var parsed = _parsedInfo is not null && (_parsedInfo.Url == url || _parsedInfo.WebpageUrl == url)
+                ? _parsedInfo : null;
+            var preview = _linkPreviews.FirstOrDefault(entry => entry.Url == url && entry.Kind == "video");
+            var title = row?.Item.Title ?? parsed?.Title ?? preview?.Title ?? url;
+            var thumbnail = CoverArt.WebUrl(row?.Item.ThumbnailUrl) ?? CoverArt.WebUrl(parsed?.ThumbnailUrl)
+                ?? CoverArt.WebUrl(preview?.ThumbnailUrl);
 
             var position = row == null ? $"第 {i + 1} 筆" : $"清單第 {row.Number} 項";
             var existing = _downloadItems.FirstOrDefault(i =>
@@ -4936,6 +4937,7 @@ public sealed partial class MainWindow : Window
 
                 existing.ResetForRetry();
                 existing.Position = position;
+                existing.ThumbnailUrl = thumbnail;
                 pending.Add(existing);
                 continue;
             }
@@ -4943,6 +4945,7 @@ public sealed partial class MainWindow : Window
             var item = new DownloadItemView(title, url, _outputFormat, _mp4Quality)
             {
                 Position = position,
+                ThumbnailUrl = thumbnail,
                 PlaylistTemplate = row?.OutputTemplate
             };
             item.OnRemove = () =>
@@ -5003,13 +5006,14 @@ public sealed partial class MainWindow : Window
 
                 _activeDownload = item;
                 _currentDownloadStartedUtc = DateTime.UtcNow;
-                if (_shellPhase == ShellPhase.Downloading && (pending.Count > 1 || selection != null))
+                if (_shellPhase == ShellPhase.Downloading)
                 {
                     _shellPercent = 0;
                     _shellSpeed = "";
                     _shellEta = "";
                     _shellProcessing = false;
-                    _shellBatchPosition = $"第 {index + 1} / {pending.Count} 支影片";
+                    _shellBatchPosition = pending.Count > 1 || selection != null
+                        ? $"第 {index + 1} / {pending.Count} 支影片" : null;
                     RenderShell();
                 }
                 _lastMediaOutputPath = null;
@@ -5048,7 +5052,7 @@ public sealed partial class MainWindow : Window
                 successCount++;
                 item.OutputPath = _lastMediaOutputPath;
                 item.SetState(DownloadState.Completed);
-                if (item.OutputPath != null) _history.RecordSuccess(item.OutputPath, item.Format);
+                if (item.OutputPath != null) _history.RecordSuccess(item.OutputPath, item.Format, item.ThumbnailUrl);
                 item.SetProgress(100, "完成");
                 AppendLog($"輸出檔案: {item.OutputPath}");
                 await WarnIfDownloadedDurationIsShortAsync(ffprobePath, outputPath, item.Format, item.Url);
@@ -5100,7 +5104,7 @@ public sealed partial class MainWindow : Window
         item.Failure = (item.Attempt ?? new DownloadAttempt()).Failure(
             item.Position, item.Title, item.Url, item.Format, code, reason);
         _shellFailures.Add(item.Failure);
-        _history.RecordFailure(item.Failure);
+        _history.RecordFailure(item.Failure, item.ThumbnailUrl);
         item.SetState(DownloadState.Failed);
         item.SetProgress(item.Progress, "失敗");
         AppendLog($"{item.Failure.Heading} 失敗　{item.Failure.Reason}");
@@ -5575,6 +5579,8 @@ public sealed partial class MainWindow : Window
         // as yt-dlp knows it, even if the download or conversion subsequently fails.
         startInfo.ArgumentList.Add("--print");
         startInfo.ArgumentList.Add("before_dl:" + DownloadAttempt.TitlePrefix + "%(title)s");
+        startInfo.ArgumentList.Add("--print");
+        startInfo.ArgumentList.Add("before_dl:" + DownloadAttempt.ThumbnailPrefix + "%(thumbnail)s");
         startInfo.ArgumentList.Add("--print");
         startInfo.ArgumentList.Add("after_move:Destination: %(filepath)s");
         startInfo.ArgumentList.Add("--no-simulate");
@@ -6710,6 +6716,20 @@ public sealed partial class MainWindow : Window
             item?.Attempt?.Record(line);
             return;
         }
+        if (line.StartsWith(DownloadAttempt.ThumbnailPrefix, StringComparison.Ordinal))
+        {
+            if (item != null && CoverArt.WebUrl(line[DownloadAttempt.ThumbnailPrefix.Length..]) is { } url)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_activeDownload != item || _shellPhase != ShellPhase.Downloading || item.ThumbnailUrl == url)
+                        return;
+                    item.ThumbnailUrl = url;
+                    RenderShell();
+                });
+            }
+            return;
+        }
         TryCaptureMediaPath(line);
 
         // Progress lines fire many times per second — update bar only, do not flood the log.
@@ -7420,6 +7440,7 @@ public sealed partial class MainWindow : Window
         public string Format { get; }
         public string Quality { get; }
         public string? PlaylistTemplate { get; init; }
+        public string? ThumbnailUrl { get; set; }
         public string Position { get; set; } = "";
         public DownloadAttempt? Attempt { get; set; }
         public DownloadFailure? Failure { get; set; }

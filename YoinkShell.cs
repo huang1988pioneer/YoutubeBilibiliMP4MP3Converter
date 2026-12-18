@@ -163,7 +163,13 @@ public sealed partial class MainWindow
             _shellSpinner.Text = SpinFrames[_shellSpinFrame];
         };
         _shellSpinTimer.Start();
-        Closing += (_, _) => _shellSpinTimer.Stop();
+        Closing += (_, _) =>
+        {
+            _shellSpinTimer.Stop();
+            _shellPreviewVersion++;
+            _shellPreviewBitmap?.Dispose();
+            ClearHistoryThumbnails();
+        };
 
         RenderShell();
         return scroll;
@@ -198,7 +204,9 @@ public sealed partial class MainWindow
             _shellProgressMeta = null;
             _shellProgressPercent = null;
             _formatCards.Clear();
+            _shellPreviewVersion++;
             _shellPreviewFrame = null;
+            ClearHistoryThumbnails();
 
             ApplyShellTheme();
             var palette = CurrentPalette();
@@ -876,7 +884,7 @@ public sealed partial class MainWindow
             });
             return;
         }
-        var preview = BuildPreviewImage(palette);
+        var preview = BuildPreviewImage(palette, info.ThumbnailUrl, info.Url);
         if (preview is not null)
         {
             page.Children.Add(preview);
@@ -1075,7 +1083,7 @@ public sealed partial class MainWindow
 
     private void BuildDownloading(StackPanel page, ShellPalette palette)
     {
-        var title = _activeDownload?.Title ?? _parsedInfo?.Title ?? "正在儲存";
+        var title = _activeDownload?.Attempt?.Title ?? _activeDownload?.Title ?? _parsedInfo?.Title ?? "正在儲存";
         var body = new StackPanel { Spacing = 8 };
         body.Children.Add(Eyebrow(_shellBatchPosition ?? "下載中", palette));
         body.Children.Add(new TextBlock
@@ -1157,6 +1165,8 @@ public sealed partial class MainWindow
             AddFailureLink(body, palette, last);
         }
         page.Children.Add(SurfaceCard(palette, body));
+        if (_activeDownload is { } item && BuildPreviewImage(palette, item.ThumbnailUrl, item.Url) is { } cover)
+            page.Children.Add(cover);
     }
 
     private void AddFailureLink(StackPanel row, ShellPalette palette, DownloadFailure failure)
@@ -1209,7 +1219,8 @@ public sealed partial class MainWindow
         row.Children.Add(error);
     }
 
-    private void AddFailureRows(StackPanel body, ShellPalette palette, IEnumerable<DownloadFailure> failures)
+    private void AddFailureRows(StackPanel body, ShellPalette palette, IEnumerable<DownloadFailure> failures,
+        ConversionHistory.Result? history = null)
     {
         foreach (var failure in failures)
         {
@@ -1227,7 +1238,8 @@ public sealed partial class MainWindow
             body.Children.Add(new Border
             {
                 BorderBrush = palette.Warn, BorderThickness = new Thickness(3, 0, 0, 0),
-                Background = palette.Background, Padding = new Thickness(14, 10), Child = row
+                Background = palette.Background, Padding = new Thickness(14, 10),
+                Child = WithHistoryThumbnail(row, history)
             });
         }
     }
@@ -1464,11 +1476,11 @@ public sealed partial class MainWindow
         {
             var time = result.Time.ToLocalTime().ToString("yyyy/MM/dd HH:mm");
             if (result.Failure is { } failure)
-                AddFailureRows(body, palette, [failure with { Number = $"{time} · 失敗 · {failure.Number}" }]);
+                AddFailureRows(body, palette, [failure with { Number = $"{time} · 失敗 · {failure.Number}" }], result);
             else if (result.OutputPath is { } path)
                 body.Children.Add(ClickLine(palette, IoPath.GetFileNameWithoutExtension(path),
                     $"{time}  ·  完成  ·  {result.Format}  ·  {ShortenHome(path)}",
-                    () => OpenMediaFile(path, result.Format)));
+                    () => OpenMediaFile(path, result.Format), result));
         }
 
         if (_shellUrlHistory.Count > 0)
@@ -2325,36 +2337,34 @@ public sealed partial class MainWindow
         }
     }
 
-    private Control? BuildPreviewImage(ShellPalette palette)
+    private Control? BuildPreviewImage(ShellPalette palette, string? url, string mediaUrl)
     {
-        var url = _parsedInfo?.ThumbnailUrl;
         if (string.IsNullOrWhiteSpace(url))
         {
             return null;
         }
 
-        var previewHeight = ThumbnailHeight(_shellPreviewBitmap);
+        var downloading = _shellPhase == ShellPhase.Downloading;
+        var cached = _shellPreviewUrl == url ? _shellPreviewBitmap : _playlistThumbnails.GetValueOrDefault(url);
         var image = new Image
         {
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
-            Source = string.Equals(_shellPreviewUrl, url, StringComparison.Ordinal) ? _shellPreviewBitmap : null
+            Source = cached
         };
-        if (image.Source is null)
-        {
-            _ = LoadShellPreviewAsync(url, image);
-        }
-
         _shellPreviewFrame = new Border
         {
-            Height = previewHeight,
-            Margin = new Thickness(0, 0, 0, 12),
+            IsVisible = !downloading || cached != null,
+            Height = ThumbnailHeight(cached),
+            Margin = downloading ? new Thickness(0, 16, 0, 0) : new Thickness(0, 0, 0, 12),
             CornerRadius = new CornerRadius(18),
             ClipToBounds = true,
             Background = palette.Track,
             Child = image
         };
+        if (cached == null)
+            _ = LoadShellPreviewAsync(url, mediaUrl, image);
         return _shellPreviewFrame;
     }
 
@@ -2444,12 +2454,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadShellPreviewAsync(string url, Image image)
+    private async Task LoadShellPreviewAsync(string url, string mediaUrl, Image image)
     {
         var version = Interlocked.Increment(ref _shellPreviewVersion);
         try
         {
-            var referer = _parsedInfo is not null && IsBilibiliVideoUrl(_parsedInfo.Url)
+            var referer = YoutubeDownloadPolicy.IsBilibiliUrl(mediaUrl)
                 ? "https://www.bilibili.com/"
                 : null;
             var bytes = await AppHttp.GetBytesAsync(url, referer);
@@ -2474,6 +2484,7 @@ public sealed partial class MainWindow
                 image.Source = bitmap;
                 if (_shellPreviewFrame is not null)
                 {
+                    _shellPreviewFrame.IsVisible = true;
                     _shellPreviewFrame.Height = ThumbnailHeight(bitmap);
                 }
 
@@ -2965,7 +2976,8 @@ public sealed partial class MainWindow
         return box;
     }
 
-    private Control ClickLine(ShellPalette palette, string title, string meta, Action onClick)
+    private Control ClickLine(ShellPalette palette, string title, string meta, Action onClick,
+        ConversionHistory.Result? history = null)
     {
         var stack = new StackPanel { Spacing = 2 };
         stack.Children.Add(new TextBlock
@@ -2997,7 +3009,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Cursor = new Cursor(StandardCursorType.Hand),
-            Content = stack
+            Content = WithHistoryThumbnail(stack, history)
         };
         Avalonia.Automation.AutomationProperties.SetName(row, title);
         row.Click += (_, _) => onClick();

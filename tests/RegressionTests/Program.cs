@@ -102,20 +102,32 @@ try
     var secondWindow = new ConversionHistory(historyFile);
     var parseFailure = new DownloadFailure("2", "影片", "https://example.org/movie", "解析", "無法讀取");
     history.Remember(parseFailure.Url);
-    history.RecordSuccess(song, "MP3");
-    history.RecordFailure(parseFailure);
+    history.RecordSuccess(song, "MP3", "https://i.ytimg.com/vi/Abcdefgh_-0/hqdefault.jpg");
+    history.RecordFailure(parseFailure, "https://i0.hdslb.com/other.jpg");
     history.Remember(parseFailure.Url);
     var reopened = new ConversionHistory(historyFile);
     AssertTrue(reopened.Results.Count == 2 && reopened.Results[0].Failure == parseFailure &&
         reopened.Results[1].OutputPath == song && reopened.Results[1].Time != default,
         "Successful and failed conversions must survive a restart, newest first");
     AssertTrue(reopened.Links.Single() == parseFailure.Url, "Reusing a link should not duplicate it");
+    AssertTrue(reopened.Results[0].ThumbnailUrl == "https://i0.hdslb.com/other.jpg" &&
+        reopened.Results[1].ThumbnailUrl == "https://i.ytimg.com/vi/Abcdefgh_-0/hqdefault.jpg",
+        "Each result keeps its own cover when history is reopened");
     reopened.Clear();
     var empty = new ConversionHistory(historyFile);
     AssertTrue(empty.Results.Count == 0 && empty.Links.Count == 0 && empty.Error == null,
         "Clearing conversion history must persist after a restart");
     AssertTrue(File.ReadAllText(song) == "media" && File.ReadAllText(settingsFile) == "{}",
         "Clearing history must preserve output files and settings");
+    File.WriteAllText(historyFile, System.Text.Json.JsonSerializer.Serialize(new
+    {
+        Results = new[] { new { Time = DateTimeOffset.Now, Format = "MP3", OutputPath = song } },
+        Links = Array.Empty<string>()
+    }));
+    var oldResult = new ConversionHistory(historyFile).Results.Single();
+    AssertTrue(oldResult.OutputPath == song && oldResult.ThumbnailUrl == null,
+        "History saved without thumbnail fields should open unchanged");
+    history.Clear();
     history.Remember("https://example.org/next");
     secondWindow.RecordFailure(parseFailure with { Format = "MP4" });
     var latest = new ConversionHistory(historyFile);

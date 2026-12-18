@@ -4,7 +4,8 @@ namespace YoutubeOrBilibiliMP3Converter;
 
 internal sealed class ConversionHistory
 {
-    internal sealed record Result(DateTimeOffset Time, string Format, string? OutputPath, DownloadFailure? Failure);
+    internal sealed record Result(DateTimeOffset Time, string Format, string? OutputPath, DownloadFailure? Failure,
+        string? ThumbnailUrl = null);
     private sealed record Snapshot(List<Result> Results, List<string> Links);
 
     private static readonly JsonSerializerOptions JsonOptions = new() { IgnoreReadOnlyProperties = true };
@@ -59,8 +60,10 @@ internal sealed class ConversionHistory
         if (data.Links.Count > 20) data.Links.RemoveAt(20);
     });
 
-    public void RecordSuccess(string path, string format) => Add(new(DateTimeOffset.Now, format, path, null));
-    public void RecordFailure(DownloadFailure failure) => Add(new(DateTimeOffset.Now, failure.Format, null, failure));
+    public void RecordSuccess(string path, string format, string? thumbnailUrl = null) =>
+        Add(new(DateTimeOffset.Now, format, path, null, thumbnailUrl));
+    public void RecordFailure(DownloadFailure failure, string? thumbnailUrl = null) =>
+        Add(new(DateTimeOffset.Now, failure.Format, null, failure, thumbnailUrl));
 
     private void Add(Result result) => Update(data =>
     {

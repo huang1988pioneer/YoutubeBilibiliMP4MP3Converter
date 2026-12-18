@@ -15,6 +15,7 @@ internal sealed record DownloadFailure(string Number, string? Title, string Url,
 internal sealed class DownloadAttempt(string? previousTitle = null)
 {
     public const string TitlePrefix = "CONVERTER_TITLE:";
+    public const string ThumbnailPrefix = "CONVERTER_THUMBNAIL:";
     private readonly Queue<string> _lines = new();
     public string? Title { get; private set; } = previousTitle;
 

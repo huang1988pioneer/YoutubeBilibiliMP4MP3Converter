@@ -7,10 +7,10 @@
     <ApplicationIcon>Assets/app.ico</ApplicationIcon>
     <AssemblyName>YoutubeOrBilibiliMP3Converter</AssemblyName>
     <RootNamespace>YoutubeOrBilibiliMP3Converter</RootNamespace>
-    <Version>1.5.23</Version>
-    <AssemblyVersion>1.5.23.0</AssemblyVersion>
-    <FileVersion>1.5.23.0</FileVersion>
-    <InformationalVersion>1.5.23</InformationalVersion>
+    <Version>1.5.24</Version>
+    <AssemblyVersion>1.5.24.0</AssemblyVersion>
+    <FileVersion>1.5.24.0</FileVersion>
+    <InformationalVersion>1.5.24</InformationalVersion>
     <RuntimeIdentifiers>win-x64;win-arm64;osx-x64;osx-arm64;linux-x64</RuntimeIdentifiers>
   </PropertyGroup>
 

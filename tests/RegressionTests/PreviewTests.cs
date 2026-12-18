@@ -4,6 +4,20 @@ internal static class PreviewTests
 {
     public static void Run()
     {
+        Check(CoverArt.WebUrl("NA") == null && CoverArt.WebUrl("file:///tmp/image.png") == null,
+            "A missing or non-web thumbnail cannot become a download preview");
+        Check(CoverArt.WebUrl("//i0.hdslb.com/a.jpg") == "https://i0.hdslb.com/a.jpg"
+              && CoverArt.WebUrl("http://i0.hdslb.com/b.jpg") == "https://i0.hdslb.com/b.jpg",
+            "Normalize covers supplied by Bilibili");
+        const string cover = "https://i.ytimg.com/vi/Abcdefgh_-0/hqdefault.jpg";
+        Check(CoverArt.YouTubeCover("https://youtu.be/Abcdefgh_-0?t=1") == cover
+              && CoverArt.YouTubeCover("https://www.youtube.com/watch?v=Abcdefgh_-0&list=abc") == cover,
+            "Read an old media source tag without losing the case of the video ID");
+        Check(CoverArt.YouTubeCover("https://example.org/watch?v=Abcdefgh_-0") == null
+              && CoverArt.YouTubeCover("https://youtube.com/playlist?list=Abcdefgh_-0") == null
+              && CoverArt.YouTubeCover("https://youtu.be/bad") == null,
+            "Do not guess a thumbnail from unrelated or incomplete tags");
+
         var progress = DownloadProgress.Parse("[download]  54.3% of ~47.00MiB at  8.30MiB/s ETA 00:12");
         Check(progress is not null, "A yt-dlp progress line must be recognized");
         Check(Math.Abs(progress!.Value.Percent - 54.3) < 0.01, "Read the finished percentage");
