@@ -6682,7 +6682,7 @@ public sealed partial class MainWindow : Window
                 var value = buffer[index];
                 if (value == (byte)'\n')
                 {
-                    AppendDecodedLogLine(pending, item);
+                    await AppendDecodedLogLineAsync(pending, item).ConfigureAwait(false);
                     pending.Clear();
                     continue;
                 }
@@ -6695,10 +6695,10 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        AppendDecodedLogLine(pending, item);
+        await AppendDecodedLogLineAsync(pending, item).ConfigureAwait(false);
     }
 
-    private void AppendDecodedLogLine(List<byte> bytes, DownloadItemView? item)
+    private async ValueTask AppendDecodedLogLineAsync(List<byte> bytes, DownloadItemView? item)
     {
         while (bytes.Count > 0 && bytes[^1] == (byte)'\r')
         {
@@ -6720,12 +6720,14 @@ public sealed partial class MainWindow : Window
         {
             if (item != null && CoverArt.WebUrl(line[DownloadAttempt.ThumbnailPrefix.Length..]) is { } url)
             {
-                Dispatcher.UIThread.Post(() =>
+                // Finish recording this item's cover before the process can be marked
+                // complete or failed and the batch can advance to the next video.
+                await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    if (_activeDownload != item || _shellPhase != ShellPhase.Downloading || item.ThumbnailUrl == url)
-                        return;
+                    if (item.ThumbnailUrl == url) return;
                     item.ThumbnailUrl = url;
-                    RenderShell();
+                    if (_activeDownload == item && _shellPhase == ShellPhase.Downloading)
+                        RenderShell();
                 });
             }
             return;

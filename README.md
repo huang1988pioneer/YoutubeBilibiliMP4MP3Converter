@@ -1,4 +1,4 @@
-# YoutubeOrBilibiliMP3Converter v1.5.26
+# YoutubeOrBilibiliMP3Converter v1.5.27
 
 Avalonia 桌面應用：將 **YouTube** 或 **Bilibili** 影片網址轉換成 **MP4 / MP3**（本機使用 `yt-dlp` + `ffmpeg`）。
 
